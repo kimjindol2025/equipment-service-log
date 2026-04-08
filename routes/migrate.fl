@@ -1,0 +1,121 @@
+// equipment-service-log/routes/migrate.fl
+// 서버 시작 시 1회 테이블 보장 마이그레이션
+
+fn run_migrations() -> void {
+  println("[MIGRATE] Starting database migrations...")
+
+  // PostgreSQL pgcrypto 확장 (gen_random_uuid용)
+  var pgcrypto_sql = "CREATE EXTENSION IF NOT EXISTS \"pgcrypto\""
+  var pgcrypto_result = db_execute(pgcrypto_sql, [])
+  if pgcrypto_result >= 0 {
+    println("[MIGRATE] pgcrypto extension ready")
+  }
+
+  // 고객사 테이블
+  var customers_sql = "CREATE TABLE IF NOT EXISTS customers (
+    id          SERIAL PRIMARY KEY,
+    name        VARCHAR(100) NOT NULL UNIQUE,
+    phone       VARCHAR(20),
+    address     TEXT,
+    contact_person VARCHAR(50),
+    email       VARCHAR(100),
+    created_at  TIMESTAMP DEFAULT NOW(),
+    updated_at  TIMESTAMP DEFAULT NOW()
+  )"
+  var customers_result = db_execute(customers_sql, [])
+  if customers_result >= 0 {
+    println("[MIGRATE] Created table: customers")
+  }
+
+  // 장비 테이블
+  var equipment_sql = "CREATE TABLE IF NOT EXISTS equipment (
+    id          SERIAL PRIMARY KEY,
+    customer_id INT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+    name        VARCHAR(100) NOT NULL,
+    model       VARCHAR(100),
+    serial_no   VARCHAR(100) UNIQUE NOT NULL,
+    installed_at DATE,
+    purchase_date DATE,
+    qr_token    UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE,
+    qr_url      VARCHAR(255),
+    next_check  DATE,
+    warranty_until DATE,
+    status      VARCHAR(20) DEFAULT 'active',
+    notes       TEXT,
+    created_at  TIMESTAMP DEFAULT NOW(),
+    updated_at  TIMESTAMP DEFAULT NOW(),
+    CONSTRAINT equipment_customer_fk FOREIGN KEY (customer_id) REFERENCES customers(id)
+  )"
+  var equipment_result = db_execute(equipment_sql, [])
+  if equipment_result >= 0 {
+    println("[MIGRATE] Created table: equipment")
+  }
+
+  // AS 이력 테이블
+  var service_logs_sql = "CREATE TABLE IF NOT EXISTS service_logs (
+    id           SERIAL PRIMARY KEY,
+    equipment_id INT NOT NULL REFERENCES equipment(id) ON DELETE CASCADE,
+    serviced_at  DATE NOT NULL,
+    service_type VARCHAR(50),
+    symptom      TEXT,
+    action       TEXT,
+    result       VARCHAR(50),
+    parts_used   JSONB,
+    labor_cost   NUMERIC(10, 2),
+    total_cost   NUMERIC(10, 2),
+    technician   VARCHAR(50) NOT NULL,
+    technician_id INT,
+    photos       TEXT[],
+    attachment   TEXT,
+    next_check   DATE,
+    notes        TEXT,
+    created_at   TIMESTAMP DEFAULT NOW(),
+    updated_at   TIMESTAMP DEFAULT NOW(),
+    CONSTRAINT service_logs_equipment_fk FOREIGN KEY (equipment_id) REFERENCES equipment(id)
+  )"
+  var service_logs_result = db_execute(service_logs_sql, [])
+  if service_logs_result >= 0 {
+    println("[MIGRATE] Created table: service_logs")
+  }
+
+  // 부품 단가표
+  var parts_catalog_sql = "CREATE TABLE IF NOT EXISTS parts_catalog (
+    id          SERIAL PRIMARY KEY,
+    name        VARCHAR(100) NOT NULL UNIQUE,
+    category    VARCHAR(50),
+    unit_price  NUMERIC(10, 2) NOT NULL,
+    supplier    VARCHAR(100),
+    stock_qty   INT DEFAULT 0,
+    notes       TEXT,
+    created_at  TIMESTAMP DEFAULT NOW(),
+    updated_at  TIMESTAMP DEFAULT NOW()
+  )"
+  var parts_result = db_execute(parts_catalog_sql, [])
+  if parts_result >= 0 {
+    println("[MIGRATE] Created table: parts_catalog")
+  }
+
+  // 기술자 관리
+  var technicians_sql = "CREATE TABLE IF NOT EXISTS technicians (
+    id          SERIAL PRIMARY KEY,
+    name        VARCHAR(50) NOT NULL UNIQUE,
+    phone       VARCHAR(20),
+    email       VARCHAR(100),
+    qualification VARCHAR(100),
+    assigned_equipment INT[],
+    created_at  TIMESTAMP DEFAULT NOW()
+  )"
+  var technicians_result = db_execute(technicians_sql, [])
+  if technicians_result >= 0 {
+    println("[MIGRATE] Created table: technicians")
+  }
+
+  // 인덱스 생성
+  db_execute("CREATE INDEX IF NOT EXISTS idx_equipment_customer ON equipment(customer_id)", [])
+  db_execute("CREATE INDEX IF NOT EXISTS idx_equipment_qr_token ON equipment(qr_token)", [])
+  db_execute("CREATE INDEX IF NOT EXISTS idx_service_logs_equipment ON service_logs(equipment_id)", [])
+  db_execute("CREATE INDEX IF NOT EXISTS idx_service_logs_serviced_at ON service_logs(serviced_at DESC)", [])
+  db_execute("CREATE INDEX IF NOT EXISTS idx_service_logs_technician ON service_logs(technician)", [])
+
+  println("[MIGRATE] All migrations completed")
+}

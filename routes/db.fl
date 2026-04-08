@@ -1,0 +1,83 @@
+// equipment-service-log/routes/db.fl
+// PostgreSQL 연결 래퍼 및 쿼리 헬퍼
+
+var db: any = null
+
+// DB 연결 초기화
+fn connect_db() -> bool {
+  var host = "localhost"
+  var port = 5432
+  var user = "bigwash"
+  var password = "bigwash_pass"
+  var database = "equipment_db"
+
+  match pg_connect(host, str(port), user, password, database) {
+    Ok(conn) => {
+      db = conn
+      println("[DB] PostgreSQL connected: " + database)
+      true
+    }
+    Err(e) => {
+      println("[DB] Connection failed: " + e.val)
+      false
+    }
+  }
+}
+
+// SELECT 쿼리 (rows 반환)
+fn db_query(sql: str, params: [str]) -> any {
+  match pg_query(db, sql, params) {
+    Ok(rows) => {
+      rows
+    }
+    Err(e) => {
+      println("[DB] Query error: " + e.val)
+      []
+    }
+  }
+}
+
+// INSERT/UPDATE/DELETE (변경 행 수 반환)
+fn db_execute(sql: str, params: [str]) -> i32 {
+  match pg_execute(db, sql, params) {
+    Ok(result) => {
+      result.changes
+    }
+    Err(e) => {
+      println("[DB] Execute error: " + e.val)
+      -1
+    }
+  }
+}
+
+// 트랜잭션 시작
+fn db_begin() -> void {
+  match pg_begin(db, "deferred") {
+    Ok(_) => { println("[DB] BEGIN transaction") }
+    Err(e) => { println("[DB] BEGIN failed: " + e.val) }
+  }
+}
+
+// 트랜잭션 커밋
+fn db_commit() -> void {
+  match pg_commit(db) {
+    Ok(_) => { println("[DB] COMMIT transaction") }
+    Err(e) => { println("[DB] COMMIT failed: " + e.val) }
+  }
+}
+
+// 트랜잭션 롤백
+fn db_rollback() -> void {
+  match pg_rollback(db) {
+    Ok(_) => { println("[DB] ROLLBACK transaction") }
+    Err(e) => { println("[DB] ROLLBACK failed: " + e.val) }
+  }
+}
+
+// DB 연결 종료
+fn close_db() -> void {
+  match pg_close(db) {
+    Ok(_) => { println("[DB] Connection closed") }
+    Err(e) => { println("[DB] Close failed: " + e.val) }
+  }
+}

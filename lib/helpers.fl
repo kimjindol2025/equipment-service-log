@@ -1,0 +1,68 @@
+// equipment-service-log/lib/helpers.fl
+// 모든 API 핸들러에서 공유하는 구조체와 응답 빌더
+
+struct ApiResponse {
+  status: i32,
+  headers: str,
+  body: str
+}
+
+// JSON Content-Type 헤더
+var JSON_HEADERS = "{\"Content-Type\": \"application/json\"}"
+
+// 성공 응답 (200)
+fn ok_response(data: str) -> ApiResponse {
+  ApiResponse {
+    status: 200,
+    headers: JSON_HEADERS,
+    body: "{\"success\":true,\"data\":" + data + ",\"timestamp\":\"2026-04-08T16:45:00Z\"}"
+  }
+}
+
+// 생성 성공 (201)
+fn created_response(data: str) -> ApiResponse {
+  ApiResponse {
+    status: 201,
+    headers: JSON_HEADERS,
+    body: "{\"success\":true,\"data\":" + data + ",\"timestamp\":\"2026-04-08T16:45:00Z\"}"
+  }
+}
+
+// 에러 응답
+fn error_response(status: i32, code: str, message: str) -> ApiResponse {
+  ApiResponse {
+    status: status,
+    headers: JSON_HEADERS,
+    body: "{\"success\":false,\"error\":\"" + message + "\",\"code\":\"" + code + "\",\"timestamp\":\"2026-04-08T16:45:00Z\"}"
+  }
+}
+
+// 400 Bad Request
+fn bad_request_response(message: str) -> ApiResponse {
+  error_response(400, "INVALID_INPUT", message)
+}
+
+// 401 Unauthorized (인증 실패)
+fn unauthorized_response(message: str) -> ApiResponse {
+  error_response(401, "UNAUTHORIZED", message)
+}
+
+// 403 Forbidden (권한 부족)
+fn forbidden_response(message: str) -> ApiResponse {
+  error_response(403, "FORBIDDEN", message)
+}
+
+// 404 Not Found
+fn not_found_response(resource: str) -> ApiResponse {
+  error_response(404, "NOT_FOUND", resource + " not found")
+}
+
+// 409 Conflict (중복)
+fn conflict_response(message: str) -> ApiResponse {
+  error_response(409, "CONFLICT", message)
+}
+
+// 500 Server Error
+fn server_error_response(message: str) -> ApiResponse {
+  error_response(500, "SERVER_ERROR", message)
+}

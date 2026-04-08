@@ -1,0 +1,108 @@
+// equipment-service-log/routes/router.fl
+// URL 디스패처 (if/starts_with 체인)
+
+// 전체 라우팅 로직
+fn route_request(method: str, path: str, body: str, query: str, auth_header: str) -> ApiResponse {
+  // 1. GET /api/health (헬스 체크)
+  if path == "/api/health" && method == "GET" {
+    return ok_response("{\"status\":\"healthy\",\"service\":\"equipment-service-log\"}")
+  }
+
+  // 2. GET /api/equipment/qr/:qr_token (비인증 — QR 스캔)
+  if starts_with(path, "/api/equipment/qr/") && method == "GET" {
+    var qr_token = str_slice(path, 18, str_len(path))
+    return equipment_by_qr(qr_token)
+  }
+
+  // 3. POST /api/admin/login (비인증 — 관리자 로그인)
+  if path == "/api/admin/login" && method == "POST" {
+    return admin_login(body)
+  }
+
+  // 4-7. /api/admin/* 관리자 보호 라우트 (공통 인증 게이트)
+  if starts_with(path, "/api/admin/") {
+    var auth_result = require_admin(auth_header)
+    if !auth_result.success {
+      return error_response(auth_result.status, "AUTH_FAILED", auth_result.message)
+    }
+
+    // POST /api/admin/equipment
+    if path == "/api/admin/equipment" && method == "POST" {
+      return admin_equipment_create(body)
+    }
+
+    // PUT /api/admin/equipment/:id
+    if starts_with(path, "/api/admin/equipment/") && method == "PUT" && path != "/api/admin/equipment/" {
+      var eq_id_str = str_slice(path, 21, str_len(path))
+      return admin_equipment_update(eq_id_str, body)
+    }
+
+    // POST /api/admin/service-log
+    if path == "/api/admin/service-log" && method == "POST" {
+      return admin_service_log_create(body)
+    }
+
+    // GET /api/admin/dashboard
+    if path == "/api/admin/dashboard" && method == "GET" {
+      return admin_dashboard(query)
+    }
+  }
+
+  // 8. GET /api/customer/:id/equipment (고객 포털 — 비인증)
+  if starts_with(path, "/api/customer/") && method == "GET" && ends_with(path, "/equipment") {
+    // /api/customer/42/equipment 형식
+    var after_customer = str_slice(path, 14, str_len(path))
+    var slash_pos = str_index_of(after_customer, "/")
+    if slash_pos >= 0 {
+      var cust_id = str_slice(after_customer, 0, slash_pos)
+      return customer_equipment_list(cust_id)
+    }
+  }
+
+  // 9. POST /api/customer/as-request (비인증)
+  if path == "/api/customer/as-request" && method == "POST" {
+    return customer_as_request(body)
+  }
+
+  // 404 Not Found
+  return error_response(404, "NOT_FOUND", "Endpoint not found: " + method + " " + path)
+}
+
+// ============================================================
+// 핸들러 스텁 함수들 (Day 3에서 구현)
+// ============================================================
+
+// GET /api/equipment/qr/:qr_token
+fn equipment_by_qr(qr_token: str) -> ApiResponse {
+  return server_error_response("equipment_by_qr not implemented")
+}
+
+// POST /api/admin/equipment
+fn admin_equipment_create(body: str) -> ApiResponse {
+  return server_error_response("admin_equipment_create not implemented")
+}
+
+// PUT /api/admin/equipment/:id
+fn admin_equipment_update(eq_id: str, body: str) -> ApiResponse {
+  return server_error_response("admin_equipment_update not implemented")
+}
+
+// POST /api/admin/service-log
+fn admin_service_log_create(body: str) -> ApiResponse {
+  return server_error_response("admin_service_log_create not implemented")
+}
+
+// GET /api/admin/dashboard
+fn admin_dashboard(query: str) -> ApiResponse {
+  return server_error_response("admin_dashboard not implemented")
+}
+
+// GET /api/customer/:id/equipment
+fn customer_equipment_list(customer_id: str) -> ApiResponse {
+  return server_error_response("customer_equipment_list not implemented")
+}
+
+// POST /api/customer/as-request
+fn customer_as_request(body: str) -> ApiResponse {
+  return server_error_response("customer_as_request not implemented")
+}

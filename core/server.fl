@@ -1,0 +1,106 @@
+// equipment-service-log/core/server.fl
+// 메인 진입점: DB 연결 → 마이그레이션 → HTTP 서버 루프
+
+var SERVER_PORT = 3000
+var server_id = -1
+
+fn main() -> void {
+  println("========================================")
+  println("장비 AS 이력 카드 서버 시작")
+  println("========================================")
+
+  // 1. DB 연결
+  if !connect_db() {
+    println("[ERROR] Database connection failed — shutting down")
+    return
+  }
+
+  // 2. 스키마 마이그레이션
+  run_migrations()
+
+  // 3. HTTP 서버 시작
+  println("[SERVER] Starting HTTP server on port " + str(SERVER_PORT) + "...")
+  match http_server_create(SERVER_PORT) {
+    Ok(sid) => {
+      server_id = sid
+      println("[SERVER] ✓ Server running: http://localhost:" + str(SERVER_PORT))
+    }
+    Err(e) => {
+      println("[ERROR] Server startup failed: " + e.val)
+      return
+    }
+  }
+
+  println("[SERVER] Waiting for requests...")
+  println("========================================")
+
+  // 4. 요청 처리 루프
+  while true {
+    match http_server_accept(server_id) {
+      Ok(req_json) => {
+        handle_request(req_json)
+      }
+      Err(e) => {
+        println("[ERROR] accept failed: " + e.val)
+      }
+    }
+  }
+}
+
+fn handle_request(req_json: str) -> void {
+  match json_parse(req_json) {
+    Ok(req) => {
+      var method = ""
+      var path = ""
+      var req_id = ""
+      var body = ""
+      var query = ""
+      var auth_header = ""
+
+      // req_json이 객체인 경우
+      if req.tag == "object" {
+        if req.obj["method"] != null { method = req.obj["method"].val }
+        if req.obj["path"] != null   { path = req.obj["path"].val }
+        if req.obj["id"] != null     { req_id = req.obj["id"].val }
+        if req.obj["body"] != null   { body = req.obj["body"].val }
+        if req.obj["query"] != null  { query = req.obj["query"].val }
+
+        // Authorization 헤더 추출
+        if req.obj["headers"] != null {
+          var headers_str = req.obj["headers"].val
+          // Authorization: Bearer ... 형식 찾기
+          if str_contains(headers_str, "Authorization") {
+            var lines = split(headers_str, "\n")
+            var i = 0
+            while i < length(lines) {
+              var line = lines[i]
+              if str_contains(line, "Authorization") {
+                // "Authorization: Bearer ..." 형식
+                var colon_pos = str_index_of(line, ":")
+                if colon_pos >= 0 {
+                  auth_header = str_trim(str_slice(line, colon_pos + 1, str_len(line)))
+                }
+              }
+              i = i + 1
+            }
+          }
+        }
+      }
+
+      // 요청 로깅
+      println("[" + method + "] " + path + (if query != "" { "?" + query } else { "" }))
+
+      // 라우팅 (auth_header 추가)
+      var response = route_request(method, path, body, query, auth_header)
+
+      // 응답 전송
+      http_server_respond(server_id, req_id, response.status, response.headers, response.body)
+    }
+    Err(e) => {
+      println("[ERROR] request parse: " + e.val)
+    }
+  }
+}
+
+// 서버 시작
+main()

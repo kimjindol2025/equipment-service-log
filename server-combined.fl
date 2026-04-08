@@ -1,0 +1,684 @@
+// equipment-service-log/lib/helpers.fl
+// 모든 API 핸들러에서 공유하는 구조체와 응답 빌더
+
+struct ApiResponse {
+  status: i32,
+  headers: str,
+  body: str
+}
+
+// JSON Content-Type 헤더
+var JSON_HEADERS = "{\"Content-Type\": \"application/json\"}"
+
+// 성공 응답 (200)
+fn ok_response(data: str) -> ApiResponse {
+  ApiResponse {
+    status: 200,
+    headers: JSON_HEADERS,
+    body: "{\"success\":true,\"data\":" + data + ",\"timestamp\":\"2026-04-08T16:45:00Z\"}"
+  }
+}
+
+// 생성 성공 (201)
+fn created_response(data: str) -> ApiResponse {
+  ApiResponse {
+    status: 201,
+    headers: JSON_HEADERS,
+    body: "{\"success\":true,\"data\":" + data + ",\"timestamp\":\"2026-04-08T16:45:00Z\"}"
+  }
+}
+
+// 에러 응답
+fn error_response(status: i32, code: str, message: str) -> ApiResponse {
+  ApiResponse {
+    status: status,
+    headers: JSON_HEADERS,
+    body: "{\"success\":false,\"error\":\"" + message + "\",\"code\":\"" + code + "\",\"timestamp\":\"2026-04-08T16:45:00Z\"}"
+  }
+}
+
+// 400 Bad Request
+fn bad_request_response(message: str) -> ApiResponse {
+  error_response(400, "INVALID_INPUT", message)
+}
+
+// 401 Unauthorized (인증 실패)
+fn unauthorized_response(message: str) -> ApiResponse {
+  error_response(401, "UNAUTHORIZED", message)
+}
+
+// 403 Forbidden (권한 부족)
+fn forbidden_response(message: str) -> ApiResponse {
+  error_response(403, "FORBIDDEN", message)
+}
+
+// 404 Not Found
+fn not_found_response(resource: str) -> ApiResponse {
+  error_response(404, "NOT_FOUND", resource + " not found")
+}
+
+// 409 Conflict (중복)
+fn conflict_response(message: str) -> ApiResponse {
+  error_response(409, "CONFLICT", message)
+}
+
+// 500 Server Error
+fn server_error_response(message: str) -> ApiResponse {
+  error_response(500, "SERVER_ERROR", message)
+}
+// equipment-service-log/routes/db.fl
+// PostgreSQL 연결 래퍼 및 쿼리 헬퍼
+
+var db: any = null
+
+// DB 연결 초기화
+fn connect_db() -> bool {
+  var host = "localhost"
+  var port = 5432
+  var user = "bigwash"
+  var password = "bigwash_pass"
+  var database = "equipment_db"
+
+  match pg_connect(host, str(port), user, password, database) {
+    Ok(conn) => {
+      db = conn
+      println("[DB] PostgreSQL connected: " + database)
+      true
+    }
+    Err(e) => {
+      println("[DB] Connection failed: " + e.val)
+      false
+    }
+  }
+}
+
+// SELECT 쿼리 (rows 반환)
+fn db_query(sql: str, params: [str]) -> any {
+  match pg_query(db, sql, params) {
+    Ok(rows) => {
+      rows
+    }
+    Err(e) => {
+      println("[DB] Query error: " + e.val)
+      []
+    }
+  }
+}
+
+// INSERT/UPDATE/DELETE (변경 행 수 반환)
+fn db_execute(sql: str, params: [str]) -> i32 {
+  match pg_execute(db, sql, params) {
+    Ok(result) => {
+      result.changes
+    }
+    Err(e) => {
+      println("[DB] Execute error: " + e.val)
+      -1
+    }
+  }
+}
+
+// 트랜잭션 시작
+fn db_begin() -> void {
+  match pg_begin(db, "deferred") {
+    Ok(_) => { println("[DB] BEGIN transaction") }
+    Err(e) => { println("[DB] BEGIN failed: " + e.val) }
+  }
+}
+
+// 트랜잭션 커밋
+fn db_commit() -> void {
+  match pg_commit(db) {
+    Ok(_) => { println("[DB] COMMIT transaction") }
+    Err(e) => { println("[DB] COMMIT failed: " + e.val) }
+  }
+}
+
+// 트랜잭션 롤백
+fn db_rollback() -> void {
+  match pg_rollback(db) {
+    Ok(_) => { println("[DB] ROLLBACK transaction") }
+    Err(e) => { println("[DB] ROLLBACK failed: " + e.val) }
+  }
+}
+
+// DB 연결 종료
+fn close_db() -> void {
+  match pg_close(db) {
+    Ok(_) => { println("[DB] Connection closed") }
+    Err(e) => { println("[DB] Close failed: " + e.val) }
+  }
+}
+// equipment-service-log/routes/migrate.fl
+// 서버 시작 시 1회 테이블 보장 마이그레이션
+
+fn run_migrations() -> void {
+  println("[MIGRATE] Starting database migrations...")
+
+  // PostgreSQL pgcrypto 확장 (gen_random_uuid용)
+  var pgcrypto_sql = "CREATE EXTENSION IF NOT EXISTS \"pgcrypto\""
+  var pgcrypto_result = db_execute(pgcrypto_sql, [])
+  if pgcrypto_result >= 0 {
+    println("[MIGRATE] pgcrypto extension ready")
+  }
+
+  // 고객사 테이블
+  var customers_sql = "CREATE TABLE IF NOT EXISTS customers (
+    id          SERIAL PRIMARY KEY,
+    name        VARCHAR(100) NOT NULL UNIQUE,
+    phone       VARCHAR(20),
+    address     TEXT,
+    contact_person VARCHAR(50),
+    email       VARCHAR(100),
+    created_at  TIMESTAMP DEFAULT NOW(),
+    updated_at  TIMESTAMP DEFAULT NOW()
+  )"
+  var customers_result = db_execute(customers_sql, [])
+  if customers_result >= 0 {
+    println("[MIGRATE] Created table: customers")
+  }
+
+  // 장비 테이블
+  var equipment_sql = "CREATE TABLE IF NOT EXISTS equipment (
+    id          SERIAL PRIMARY KEY,
+    customer_id INT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+    name        VARCHAR(100) NOT NULL,
+    model       VARCHAR(100),
+    serial_no   VARCHAR(100) UNIQUE NOT NULL,
+    installed_at DATE,
+    purchase_date DATE,
+    qr_token    UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE,
+    qr_url      VARCHAR(255),
+    next_check  DATE,
+    warranty_until DATE,
+    status      VARCHAR(20) DEFAULT 'active',
+    notes       TEXT,
+    created_at  TIMESTAMP DEFAULT NOW(),
+    updated_at  TIMESTAMP DEFAULT NOW(),
+    CONSTRAINT equipment_customer_fk FOREIGN KEY (customer_id) REFERENCES customers(id)
+  )"
+  var equipment_result = db_execute(equipment_sql, [])
+  if equipment_result >= 0 {
+    println("[MIGRATE] Created table: equipment")
+  }
+
+  // AS 이력 테이블
+  var service_logs_sql = "CREATE TABLE IF NOT EXISTS service_logs (
+    id           SERIAL PRIMARY KEY,
+    equipment_id INT NOT NULL REFERENCES equipment(id) ON DELETE CASCADE,
+    serviced_at  DATE NOT NULL,
+    service_type VARCHAR(50),
+    symptom      TEXT,
+    action       TEXT,
+    result       VARCHAR(50),
+    parts_used   JSONB,
+    labor_cost   NUMERIC(10, 2),
+    total_cost   NUMERIC(10, 2),
+    technician   VARCHAR(50) NOT NULL,
+    technician_id INT,
+    photos       TEXT[],
+    attachment   TEXT,
+    next_check   DATE,
+    notes        TEXT,
+    created_at   TIMESTAMP DEFAULT NOW(),
+    updated_at   TIMESTAMP DEFAULT NOW(),
+    CONSTRAINT service_logs_equipment_fk FOREIGN KEY (equipment_id) REFERENCES equipment(id)
+  )"
+  var service_logs_result = db_execute(service_logs_sql, [])
+  if service_logs_result >= 0 {
+    println("[MIGRATE] Created table: service_logs")
+  }
+
+  // 부품 단가표
+  var parts_catalog_sql = "CREATE TABLE IF NOT EXISTS parts_catalog (
+    id          SERIAL PRIMARY KEY,
+    name        VARCHAR(100) NOT NULL UNIQUE,
+    category    VARCHAR(50),
+    unit_price  NUMERIC(10, 2) NOT NULL,
+    supplier    VARCHAR(100),
+    stock_qty   INT DEFAULT 0,
+    notes       TEXT,
+    created_at  TIMESTAMP DEFAULT NOW(),
+    updated_at  TIMESTAMP DEFAULT NOW()
+  )"
+  var parts_result = db_execute(parts_catalog_sql, [])
+  if parts_result >= 0 {
+    println("[MIGRATE] Created table: parts_catalog")
+  }
+
+  // 기술자 관리
+  var technicians_sql = "CREATE TABLE IF NOT EXISTS technicians (
+    id          SERIAL PRIMARY KEY,
+    name        VARCHAR(50) NOT NULL UNIQUE,
+    phone       VARCHAR(20),
+    email       VARCHAR(100),
+    qualification VARCHAR(100),
+    assigned_equipment INT[],
+    created_at  TIMESTAMP DEFAULT NOW()
+  )"
+  var technicians_result = db_execute(technicians_sql, [])
+  if technicians_result >= 0 {
+    println("[MIGRATE] Created table: technicians")
+  }
+
+  // 인덱스 생성
+  db_execute("CREATE INDEX IF NOT EXISTS idx_equipment_customer ON equipment(customer_id)", [])
+  db_execute("CREATE INDEX IF NOT EXISTS idx_equipment_qr_token ON equipment(qr_token)", [])
+  db_execute("CREATE INDEX IF NOT EXISTS idx_service_logs_equipment ON service_logs(equipment_id)", [])
+  db_execute("CREATE INDEX IF NOT EXISTS idx_service_logs_serviced_at ON service_logs(serviced_at DESC)", [])
+  db_execute("CREATE INDEX IF NOT EXISTS idx_service_logs_technician ON service_logs(technician)", [])
+
+  println("[MIGRATE] All migrations completed")
+}
+// equipment-service-log/routes/auth.fl
+// JWT 인증 및 관리자 로그인
+
+var JWT_SECRET = "equipment-service-log-secret-2026"
+var ACCESS_TOKEN_EXPIRY = 3600  // 1시간
+
+// JWT 페이로드 생성
+fn jwt_create_payload(user_id: str, username: str, is_admin: i32, expiry_secs: i32) -> str {
+  var now_ms = now()
+  var now_secs = i32(now_ms / 1000)
+  var exp_secs = now_secs + expiry_secs
+
+  "{\"sub\":\"" + user_id + "\",\"username\":\"" + username + "\",\"is_admin\":" + str(is_admin) + ",\"iat\":" + str(now_secs) + ",\"exp\":" + str(exp_secs) + "}"
+}
+
+// JWT 서명
+fn jwt_sign(payload: str, secret: str) -> str {
+  var header = base64_encode("{\"alg\":\"HS256\",\"typ\":\"JWT\"}")
+  var b64_payload = base64_encode(payload)
+  var message = header + "." + b64_payload
+  var sig = hmac(message, secret)
+  message + "." + sig
+}
+
+// 관리자용 액세스 토큰 생성
+fn jwt_create_access_token(user_id: str, username: str, is_admin: i32) -> str {
+  var payload = jwt_create_payload(user_id, username, is_admin, ACCESS_TOKEN_EXPIRY)
+  jwt_sign(payload, JWT_SECRET)
+}
+
+// JWT 서명 검증
+fn jwt_verify_signature(token: str) -> bool {
+  var parts = split(token, ".")
+  if length(parts) != 3 {
+    return false
+  }
+
+  var header = parts[0]
+  var payload = parts[1]
+  var signature = parts[2]
+
+  var signed_message = header + "." + payload
+  var expected_sig = hmac(signed_message, JWT_SECRET)
+  var expected_sig_b64 = base64_encode(expected_sig)
+
+  signature == expected_sig_b64
+}
+
+// JWT 파싱 및 검증
+fn jwt_parse(token: str) -> any {
+  var parts = split(token, ".")
+  if length(parts) != 3 {
+    return none
+  }
+
+  // 서명 검증
+  if !jwt_verify_signature(token) {
+    println("[AUTH] JWT signature verification failed")
+    return none
+  }
+
+  // 페이로드 디코딩
+  match json_parse(base64_decode(parts[1])) {
+    Ok(payload) => {
+      // 만료 확인
+      if payload.tag == "struct" {
+        var exp_val = payload.fields["exp"]
+        if exp_val != null {
+          var exp = 0
+          if exp_val.tag == "i32" {
+            exp = exp_val.val
+          }
+          var now_secs = i32(now() / 1000)
+          if now_secs > exp {
+            println("[AUTH] JWT expired")
+            return none
+          }
+        }
+      }
+      return payload
+    },
+    Err(err) => {
+      println("[AUTH] JWT parse error: " + err.val)
+      return none
+    }
+  }
+}
+
+// Bearer 토큰 추출
+fn extract_bearer_token(auth_header: str) -> any {
+  if length(auth_header) < 7 {
+    return none
+  }
+
+  var prefix = str_slice(auth_header, 0, 7)
+  if prefix != "Bearer " {
+    return none
+  }
+
+  str_slice(auth_header, 7, str_len(auth_header))
+}
+
+// 관리자 권한 검증
+fn require_admin(auth_header: str) -> any {
+  var token = extract_bearer_token(auth_header)
+  if token == none {
+    return {
+      success: false,
+      status: 401,
+      message: "Missing or invalid Authorization header"
+    }
+  }
+
+  var payload = jwt_parse(str(token))
+  if payload == none {
+    return {
+      success: false,
+      status: 401,
+      message: "Invalid or expired token"
+    }
+  }
+
+  // is_admin 필드 확인
+  if payload.tag == "struct" {
+    var is_admin_val = payload.fields["is_admin"]
+    if is_admin_val != null {
+      var is_admin = 0
+      if is_admin_val.tag == "i32" {
+        is_admin = is_admin_val.val
+      }
+      if is_admin != 1 {
+        return {
+          success: false,
+          status: 403,
+          message: "Admin privileges required"
+        }
+      }
+    }
+
+    // user_id 추출
+    var user_id_val = payload.fields["sub"]
+    if user_id_val != null {
+      return {
+        success: true,
+        user_id: str(user_id_val.val)
+      }
+    }
+  }
+
+  {
+    success: false,
+    status: 401,
+    message: "Invalid token structure"
+  }
+}
+
+// 관리자 로그인
+fn admin_login(body: str) -> ApiResponse {
+  match json_parse(body) {
+    Ok(parsed) => {
+      // 자격증명 검증 (하드코딩 — 실제는 DB에서 확인)
+      var username_val = parsed.fields["username"]
+      var password_val = parsed.fields["password"]
+
+      if username_val == null || password_val == null {
+        return bad_request_response("username and password required")
+      }
+
+      var username = str(username_val.val)
+      var password = str(password_val.val)
+
+      // 하드코딩된 관리자 자격증명
+      if username != "admin" || password != "bigwash2026" {
+        return unauthorized_response("Invalid credentials")
+      }
+
+      // 토큰 생성
+      var token = jwt_create_access_token("admin-1", "admin", 1)
+      var data = "{\"token\":\"" + token + "\",\"user_id\":\"admin-1\",\"username\":\"admin\",\"is_admin\":true,\"expires_in\":" + str(ACCESS_TOKEN_EXPIRY) + "}"
+      ok_response(data)
+    },
+    Err(err) => {
+      bad_request_response("Invalid JSON: " + err.val)
+    }
+  }
+}
+// equipment-service-log/routes/equipment.fl
+// 장비 관리 핸들러 (Day 3 구현)
+
+// 임시 스텁 (Day 3에서 완성)
+// equipment-service-log/routes/service_log.fl
+// AS 이력 관리 핸들러 (Day 3 구현)
+
+// 임시 스텁 (Day 3에서 완성)
+// equipment-service-log/routes/customer.fl
+// 고객 포털 핸들러 (Day 3 구현)
+
+// 임시 스텁 (Day 3에서 완성)
+// equipment-service-log/routes/router.fl
+// URL 디스패처 (if/starts_with 체인)
+
+// 전체 라우팅 로직
+fn route_request(method: str, path: str, body: str, query: str, auth_header: str) -> ApiResponse {
+  // 1. GET /api/health (헬스 체크)
+  if path == "/api/health" && method == "GET" {
+    return ok_response("{\"status\":\"healthy\",\"service\":\"equipment-service-log\"}")
+  }
+
+  // 2. GET /api/equipment/qr/:qr_token (비인증 — QR 스캔)
+  if starts_with(path, "/api/equipment/qr/") && method == "GET" {
+    var qr_token = str_slice(path, 18, str_len(path))
+    return equipment_by_qr(qr_token)
+  }
+
+  // 3. POST /api/admin/login (비인증 — 관리자 로그인)
+  if path == "/api/admin/login" && method == "POST" {
+    return admin_login(body)
+  }
+
+  // 4-7. /api/admin/* 관리자 보호 라우트 (공통 인증 게이트)
+  if starts_with(path, "/api/admin/") {
+    var auth_result = require_admin(auth_header)
+    if !auth_result.success {
+      return error_response(auth_result.status, "AUTH_FAILED", auth_result.message)
+    }
+
+    // POST /api/admin/equipment
+    if path == "/api/admin/equipment" && method == "POST" {
+      return admin_equipment_create(body)
+    }
+
+    // PUT /api/admin/equipment/:id
+    if starts_with(path, "/api/admin/equipment/") && method == "PUT" && path != "/api/admin/equipment/" {
+      var eq_id_str = str_slice(path, 21, str_len(path))
+      return admin_equipment_update(eq_id_str, body)
+    }
+
+    // POST /api/admin/service-log
+    if path == "/api/admin/service-log" && method == "POST" {
+      return admin_service_log_create(body)
+    }
+
+    // GET /api/admin/dashboard
+    if path == "/api/admin/dashboard" && method == "GET" {
+      return admin_dashboard(query)
+    }
+  }
+
+  // 8. GET /api/customer/:id/equipment (고객 포털 — 비인증)
+  if starts_with(path, "/api/customer/") && method == "GET" && ends_with(path, "/equipment") {
+    // /api/customer/42/equipment 형식
+    var after_customer = str_slice(path, 14, str_len(path))
+    var slash_pos = str_index_of(after_customer, "/")
+    if slash_pos >= 0 {
+      var cust_id = str_slice(after_customer, 0, slash_pos)
+      return customer_equipment_list(cust_id)
+    }
+  }
+
+  // 9. POST /api/customer/as-request (비인증)
+  if path == "/api/customer/as-request" && method == "POST" {
+    return customer_as_request(body)
+  }
+
+  // 404 Not Found
+  return error_response(404, "NOT_FOUND", "Endpoint not found: " + method + " " + path)
+}
+
+// ============================================================
+// 핸들러 스텁 함수들 (Day 3에서 구현)
+// ============================================================
+
+// GET /api/equipment/qr/:qr_token
+fn equipment_by_qr(qr_token: str) -> ApiResponse {
+  return server_error_response("equipment_by_qr not implemented")
+}
+
+// POST /api/admin/equipment
+fn admin_equipment_create(body: str) -> ApiResponse {
+  return server_error_response("admin_equipment_create not implemented")
+}
+
+// PUT /api/admin/equipment/:id
+fn admin_equipment_update(eq_id: str, body: str) -> ApiResponse {
+  return server_error_response("admin_equipment_update not implemented")
+}
+
+// POST /api/admin/service-log
+fn admin_service_log_create(body: str) -> ApiResponse {
+  return server_error_response("admin_service_log_create not implemented")
+}
+
+// GET /api/admin/dashboard
+fn admin_dashboard(query: str) -> ApiResponse {
+  return server_error_response("admin_dashboard not implemented")
+}
+
+// GET /api/customer/:id/equipment
+fn customer_equipment_list(customer_id: str) -> ApiResponse {
+  return server_error_response("customer_equipment_list not implemented")
+}
+
+// POST /api/customer/as-request
+fn customer_as_request(body: str) -> ApiResponse {
+  return server_error_response("customer_as_request not implemented")
+}
+// equipment-service-log/core/server.fl
+// 메인 진입점: DB 연결 → 마이그레이션 → HTTP 서버 루프
+
+var SERVER_PORT = 3000
+var server_id = -1
+
+fn main() -> void {
+  println("========================================")
+  println("장비 AS 이력 카드 서버 시작")
+  println("========================================")
+
+  // 1. DB 연결
+  if !connect_db() {
+    println("[ERROR] Database connection failed — shutting down")
+    return
+  }
+
+  // 2. 스키마 마이그레이션
+  run_migrations()
+
+  // 3. HTTP 서버 시작
+  println("[SERVER] Starting HTTP server on port " + str(SERVER_PORT) + "...")
+  match http_server_create(SERVER_PORT) {
+    Ok(sid) => {
+      server_id = sid
+      println("[SERVER] ✓ Server running: http://localhost:" + str(SERVER_PORT))
+    }
+    Err(e) => {
+      println("[ERROR] Server startup failed: " + e.val)
+      return
+    }
+  }
+
+  println("[SERVER] Waiting for requests...")
+  println("========================================")
+
+  // 4. 요청 처리 루프
+  while true {
+    match http_server_accept(server_id) {
+      Ok(req_json) => {
+        handle_request(req_json)
+      }
+      Err(e) => {
+        println("[ERROR] accept failed: " + e.val)
+      }
+    }
+  }
+}
+
+fn handle_request(req_json: str) -> void {
+  match json_parse(req_json) {
+    Ok(req) => {
+      var method = ""
+      var path = ""
+      var req_id = ""
+      var body = ""
+      var query = ""
+      var auth_header = ""
+
+      // req_json이 객체인 경우
+      if req.tag == "object" {
+        if req.obj["method"] != null { method = req.obj["method"].val }
+        if req.obj["path"] != null   { path = req.obj["path"].val }
+        if req.obj["id"] != null     { req_id = req.obj["id"].val }
+        if req.obj["body"] != null   { body = req.obj["body"].val }
+        if req.obj["query"] != null  { query = req.obj["query"].val }
+
+        // Authorization 헤더 추출
+        if req.obj["headers"] != null {
+          var headers_str = req.obj["headers"].val
+          // Authorization: Bearer ... 형식 찾기
+          if str_contains(headers_str, "Authorization") {
+            var lines = split(headers_str, "\n")
+            var i = 0
+            while i < length(lines) {
+              var line = lines[i]
+              if str_contains(line, "Authorization") {
+                // "Authorization: Bearer ..." 형식
+                var colon_pos = str_index_of(line, ":")
+                if colon_pos >= 0 {
+                  auth_header = str_trim(str_slice(line, colon_pos + 1, str_len(line)))
+                }
+              }
+              i = i + 1
+            }
+          }
+        }
+      }
+
+      // 요청 로깅
+      println("[" + method + "] " + path + (if query != "" { "?" + query } else { "" }))
+
+      // 라우팅 (auth_header 추가)
+      var response = route_request(method, path, body, query, auth_header)
+
+      // 응답 전송
+      http_server_respond(server_id, req_id, response.status, response.headers, response.body)
+    }
+    Err(e) => {
+      println("[ERROR] request parse: " + e.val)
+    }
+  }
+}
+
+// 서버 시작
+main()
