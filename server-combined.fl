@@ -12,28 +12,31 @@ var JSON_HEADERS = "{\"Content-Type\": \"application/json\"}"
 
 // 성공 응답 (200)
 fn ok_response(data: str) -> ApiResponse {
+  var ts = str(now())
   ApiResponse {
     status: 200,
     headers: JSON_HEADERS,
-    body: "{\"success\":true,\"data\":" + data + ",\"timestamp\":\"2026-04-08T16:45:00Z\"}"
+    body: "{\"success\":true,\"data\":" + data + ",\"timestamp\":\"" + ts + "\"}"
   }
 }
 
 // 생성 성공 (201)
 fn created_response(data: str) -> ApiResponse {
+  var ts = str(now())
   ApiResponse {
     status: 201,
     headers: JSON_HEADERS,
-    body: "{\"success\":true,\"data\":" + data + ",\"timestamp\":\"2026-04-08T16:45:00Z\"}"
+    body: "{\"success\":true,\"data\":" + data + ",\"timestamp\":\"" + ts + "\"}"
   }
 }
 
 // 에러 응답
 fn error_response(status: i32, code: str, message: str) -> ApiResponse {
+  var ts = str(now())
   ApiResponse {
     status: status,
     headers: JSON_HEADERS,
-    body: "{\"success\":false,\"error\":\"" + message + "\",\"code\":\"" + code + "\",\"timestamp\":\"2026-04-08T16:45:00Z\"}"
+    body: "{\"success\":false,\"error\":\"" + message + "\",\"code\":\"" + code + "\",\"timestamp\":\"" + ts + "\"}"
   }
 }
 
@@ -73,11 +76,11 @@ var db: any = null
 
 // DB 연결 초기화
 fn connect_db() -> bool {
-  var host = "localhost"
-  var port = 5432
-  var user = "bigwash"
-  var password = "bigwash_pass"
-  var database = "equipment_db"
+  var host = env_get("DB_HOST") || "localhost"
+  var port = i32(env_get("DB_PORT") || "5432")
+  var user = env_get("DB_USER") || "bigwash"
+  var password = env_get("DB_PASSWORD") || "bigwash_pass"
+  var database = env_get("DB_NAME") || "equipment_db"
 
   match pg_connect(host, str(port), user, password, database) {
     Ok(conn) => {
@@ -120,7 +123,7 @@ fn db_execute(sql: str, params: [str]) -> i32 {
 
 // 트랜잭션 시작
 fn db_begin() -> void {
-  match pg_begin(db, "deferred") {
+  match pg_begin(db, "READ COMMITTED") {
     Ok(_) => { println("[DB] BEGIN transaction") }
     Err(e) => { println("[DB] BEGIN failed: " + e.val) }
   }
@@ -273,7 +276,7 @@ fn run_migrations() -> void {
 // equipment-service-log/routes/auth.fl
 // JWT 인증 및 관리자 로그인
 
-var JWT_SECRET = "equipment-service-log-secret-2026"
+var JWT_SECRET = env_get("JWT_SECRET") || "equipment-service-log-secret-fallback-2026"
 var ACCESS_TOKEN_EXPIRY = 3600  // 1시간
 
 // JWT 페이로드 생성
@@ -337,19 +340,23 @@ fn jwt_parse(token: str) -> any {
       // 만료 확인
       if payload.tag == "struct" {
         var exp_val = payload.fields["exp"]
-        if exp_val != null {
-          var exp = 0
-          if exp_val.tag == "i32" {
-            exp = exp_val.val
-          }
-          var now_secs = i32(now() / 1000)
-          if now_secs > exp {
-            println("[AUTH] JWT expired")
-            return none
-          }
+        // exp 필드 필수
+        if exp_val == null {
+          println("[AUTH] JWT missing exp field")
+          return none
         }
+        var exp = 0
+        if exp_val.tag == "i32" {
+          exp = exp_val.val
+        }
+        var now_secs = i32(now() / 1000)
+        if now_secs > exp {
+          println("[AUTH] JWT expired")
+          return none
+        }
+        return payload
       }
-      return payload
+      return none
     },
     Err(err) => {
       println("[AUTH] JWT parse error: " + err.val)
@@ -392,20 +399,27 @@ fn require_admin(auth_header: str) -> any {
     }
   }
 
-  // is_admin 필드 확인
+  // is_admin 필드 필수 확인
   if payload.tag == "struct" {
     var is_admin_val = payload.fields["is_admin"]
-    if is_admin_val != null {
-      var is_admin = 0
-      if is_admin_val.tag == "i32" {
-        is_admin = is_admin_val.val
+    // is_admin 필드 필수
+    if is_admin_val == null {
+      return {
+        success: false,
+        status: 403,
+        message: "Admin privileges required"
       }
-      if is_admin != 1 {
-        return {
-          success: false,
-          status: 403,
-          message: "Admin privileges required"
-        }
+    }
+
+    var is_admin = 0
+    if is_admin_val.tag == "i32" {
+      is_admin = is_admin_val.val
+    }
+    if is_admin != 1 {
+      return {
+        success: false,
+        status: 403,
+        message: "Admin privileges required"
       }
     }
 
@@ -481,8 +495,19 @@ fn equipment_by_qr(qr_token: str) -> ApiResponse {
   var logs_sql = "SELECT id, serviced_at, service_type, symptom, action, result, technician, total_cost, next_check FROM service_logs WHERE equipment_id = $1 ORDER BY serviced_at DESC LIMIT 10"
   var logs = db_query(logs_sql, [eq_id])
 
+  // service_history 배열 구성
+  var history_json = "["
+  var i = 0
+  while i < length(logs) {
+    if i > 0 { history_json = history_json + "," }
+    var log = logs[i]
+    history_json = history_json + "{\"id\":" + str(log.id.val) + ",\"serviced_at\":\"" + str(log.serviced_at.val) + "\",\"service_type\":\"" + str(log.service_type.val) + "\",\"symptom\":\"" + (if log.symptom.val != null { str(log.symptom.val) } else { "" }) + "\",\"action\":\"" + str(log.action.val) + "\",\"result\":\"" + str(log.result.val) + "\",\"technician\":\"" + str(log.technician.val) + "\",\"total_cost\":" + (if log.total_cost.val != null { str(log.total_cost.val) } else { "0" }) + "}"
+    i = i + 1
+  }
+  history_json = history_json + "]"
+
   // 응답 조합
-  var data = "{\"equipment\":{\"id\":" + str(eq.id.val) + ",\"name\":\"" + str(eq.name.val) + "\",\"model\":\"" + str(eq.model.val) + "\",\"serial_no\":\"" + str(eq.serial_no.val) + "\",\"status\":\"" + str(eq.status.val) + "\",\"customer_name\":\"" + str(eq.customer_name.val) + "\",\"customer_phone\":\"" + (if eq.customer_phone.val != null { str(eq.customer_phone.val) } else { "" }) + "\",\"next_check\":\"" + (if eq.next_check.val != null { str(eq.next_check.val) } else { "" }) + "\",\"warranty_until\":\"" + (if eq.warranty_until.val != null { str(eq.warranty_until.val) } else { "" }) + "\"},\"service_history\":[]}"
+  var data = "{\"equipment\":{\"id\":" + str(eq.id.val) + ",\"name\":\"" + str(eq.name.val) + "\",\"model\":\"" + str(eq.model.val) + "\",\"serial_no\":\"" + str(eq.serial_no.val) + "\",\"status\":\"" + str(eq.status.val) + "\",\"customer_name\":\"" + str(eq.customer_name.val) + "\",\"customer_phone\":\"" + (if eq.customer_phone.val != null { str(eq.customer_phone.val) } else { "" }) + "\",\"next_check\":\"" + (if eq.next_check.val != null { str(eq.next_check.val) } else { "" }) + "\",\"warranty_until\":\"" + (if eq.warranty_until.val != null { str(eq.warranty_until.val) } else { "" }) + "\"},\"service_history\":" + history_json + "}"
 
   ok_response(data)
 }
@@ -511,15 +536,16 @@ fn admin_equipment_create(body: str) -> ApiResponse {
         return conflict_response("Equipment with serial_no already exists")
       }
 
-      // 장비 등록
-      var insert_sql = "INSERT INTO equipment (customer_id, name, model, serial_no, installed_at, purchase_date, status) VALUES ($1, $2, $3, $4, CURRENT_DATE, CURRENT_DATE, 'active') RETURNING id, qr_token"
-      var result = db_execute(insert_sql, [customer_id, name, model, serial_no])
+      // 장비 등록 (qr_url까지 동시에)
+      var qr_url = "https://bigwash.kr/qr/new-qr"
+      var insert_sql = "INSERT INTO equipment (customer_id, name, model, serial_no, installed_at, purchase_date, status, qr_url) VALUES ($1, $2, $3, $4, CURRENT_DATE, CURRENT_DATE, 'active', $5) RETURNING id, qr_token, customer_id"
+      var result = db_execute(insert_sql, [customer_id, name, model, serial_no, qr_url])
 
       if result <= 0 {
         return server_error_response("Failed to create equipment")
       }
 
-      // 생성된 장비 조회
+      // 생성된 장비 조회 (RETURNING으로 id/qr_token 획득)
       var select_sql = "SELECT id, qr_token FROM equipment WHERE serial_no = $1"
       var rows = db_query(select_sql, [serial_no])
 
@@ -531,10 +557,14 @@ fn admin_equipment_create(body: str) -> ApiResponse {
       var eq_id = str(eq_row.id.val)
       var qr_token = str(eq_row.qr_token.val)
 
-      // qr_url 생성 및 저장
-      var qr_url = "https://bigwash.kr/qr/" + qr_token
+      // qr_url 생성 및 저장 (실제 토큰 사용)
+      var actual_qr_url = "https://bigwash.kr/qr/" + qr_token
       var update_qr_sql = "UPDATE equipment SET qr_url = $1 WHERE id = $2"
-      db_execute(update_qr_sql, [qr_url, eq_id])
+      var update_result = db_execute(update_qr_sql, [actual_qr_url, eq_id])
+
+      if update_result <= 0 {
+        return server_error_response("Failed to update qr_url")
+      }
 
       // 전체 정보 조회
       var final_sql = "SELECT id, customer_id, name, model, serial_no, status, qr_token, qr_url, next_check, warranty_until FROM equipment WHERE id = $1"
@@ -692,17 +722,9 @@ fn admin_service_log_create(body: str) -> ApiResponse {
         return not_found_response("Equipment")
       }
 
-      // AS 이력 등록
-      var insert_sql = "INSERT INTO service_logs (equipment_id, serviced_at, service_type, symptom, action, result, parts_used, labor_cost, total_cost, technician, next_check, notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
-      var params = [equipment_id, serviced_at, service_type, symptom, action, result, parts_used, labor_cost, total_cost, technician]
-
-      if next_check != "" {
-        params = params + [next_check]
-      } else {
-        params = params + [""]
-      }
-
-      params = params + [notes]
+      // AS 이력 등록 (next_check 빈 문자열은 NULL로 처리)
+      var insert_sql = "INSERT INTO service_logs (equipment_id, serviced_at, service_type, symptom, action, result, parts_used, labor_cost, total_cost, technician, next_check, notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), $12)"
+      var params = [equipment_id, serviced_at, service_type, symptom, action, result, parts_used, labor_cost, total_cost, technician, next_check, notes]
 
       var insert_result = db_execute(insert_sql, params)
 
@@ -781,10 +803,25 @@ fn customer_as_request(body: str) -> ApiResponse {
       var preferred_date = if parsed.fields["preferred_date"] != null { str(parsed.fields["preferred_date"].val) } else { "" }
       var notes = if parsed.fields["notes"] != null { str(parsed.fields["notes"].val) } else { "" }
 
-      // 장비 존재 확인
+      // 고객 ID 검증 필수
+      var customer_id_val = parsed.fields["customer_id"]
+      if customer_id_val == null {
+        return bad_request_response("customer_id required")
+      }
+      var customer_id = str(customer_id_val.val)
+
+      // 장비 존재 및 고객 소유권 확인
       var eq_rows = db_query("SELECT id, customer_id FROM equipment WHERE id = $1", [equipment_id])
       if length(eq_rows) == 0 {
         return not_found_response("Equipment")
+      }
+
+      var eq = eq_rows[0]
+      var eq_customer_id = str(eq.customer_id.val)
+
+      // 소유권 확인: 요청한 customer_id와 장비 소유자가 일치해야 함
+      if customer_id != eq_customer_id {
+        return forbidden_response("Equipment does not belong to this customer")
       }
 
       // AS 요청을 service_logs에 저장 (type='request', result='pending')
@@ -884,50 +921,13 @@ fn route_request(method: str, path: str, body: str, query: str, auth_header: str
   // 404 Not Found
   return error_response(404, "NOT_FOUND", "Endpoint not found: " + method + " " + path)
 }
-
-// ============================================================
-// 핸들러 스텁 함수들 (Day 3에서 구현)
-// ============================================================
-
-// GET /api/equipment/qr/:qr_token
-fn equipment_by_qr(qr_token: str) -> ApiResponse {
-  return server_error_response("equipment_by_qr not implemented")
-}
-
-// POST /api/admin/equipment
-fn admin_equipment_create(body: str) -> ApiResponse {
-  return server_error_response("admin_equipment_create not implemented")
-}
-
-// PUT /api/admin/equipment/:id
-fn admin_equipment_update(eq_id: str, body: str) -> ApiResponse {
-  return server_error_response("admin_equipment_update not implemented")
-}
-
-// POST /api/admin/service-log
-fn admin_service_log_create(body: str) -> ApiResponse {
-  return server_error_response("admin_service_log_create not implemented")
-}
-
-// GET /api/admin/dashboard
-fn admin_dashboard(query: str) -> ApiResponse {
-  return server_error_response("admin_dashboard not implemented")
-}
-
-// GET /api/customer/:id/equipment
-fn customer_equipment_list(customer_id: str) -> ApiResponse {
-  return server_error_response("customer_equipment_list not implemented")
-}
-
-// POST /api/customer/as-request
-fn customer_as_request(body: str) -> ApiResponse {
-  return server_error_response("customer_as_request not implemented")
-}
 // equipment-service-log/core/server.fl
 // 메인 진입점: DB 연결 → 마이그레이션 → HTTP 서버 루프
 
 var SERVER_PORT = 3000
 var server_id = -1
+var accept_error_count = 0
+var MAX_ACCEPT_ERRORS = 10
 
 fn main() -> void {
   println("========================================")
@@ -963,10 +963,16 @@ fn main() -> void {
   while true {
     match http_server_accept(server_id) {
       Ok(req_json) => {
+        accept_error_count = 0  // Reset on success
         handle_request(req_json)
       }
       Err(e) => {
-        println("[ERROR] accept failed: " + e.val)
+        accept_error_count = accept_error_count + 1
+        println("[ERROR] accept failed (" + str(accept_error_count) + "/" + str(MAX_ACCEPT_ERRORS) + "): " + e.val)
+        if accept_error_count >= MAX_ACCEPT_ERRORS {
+          println("[ERROR] Too many accept errors — shutting down")
+          return
+        }
       }
     }
   }
@@ -1022,7 +1028,9 @@ fn handle_request(req_json: str) -> void {
       http_server_respond(server_id, req_id, response.status, response.headers, response.body)
     }
     Err(e) => {
-      println("[ERROR] request parse: " + e.val)
+      println("[ERROR] request parse failed: " + e.val)
+      // Note: Cannot send error response without req_id
+      // This is a malformed HTTP request at protocol level
     }
   }
 }

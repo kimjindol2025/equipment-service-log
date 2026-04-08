@@ -35,7 +35,7 @@ CREATE TABLE equipment (
   warranty_until DATE,
 
   -- 상태
-  status      VARCHAR(20) DEFAULT 'active',    -- active, inactive, repair
+  status      VARCHAR(20) DEFAULT 'active' CHECK (status IN ('active','inactive','repair')),
   notes       TEXT,
 
   created_at  TIMESTAMP DEFAULT NOW(),
@@ -51,12 +51,12 @@ CREATE TABLE service_logs (
 
   -- 기본 정보
   serviced_at  DATE NOT NULL,
-  service_type VARCHAR(50),                   -- maintenance, repair, inspection, replacement
+  service_type VARCHAR(50) NOT NULL CHECK (service_type IN ('maintenance','repair','inspection','replacement','request')),
 
   -- 상세 내용
   symptom      TEXT,                          -- 고장 증상
   action       TEXT,                          -- 처리 내용 (어떤 부품을 교체했는지 등)
-  result       VARCHAR(50),                   -- success, partial, failed
+  result       VARCHAR(50) CHECK (result IN ('success','partial','failed','pending','completed'))
 
   -- 부품 정보
   parts_used   JSONB,                         -- [{name: str, qty: int, unit_price: float, category: str}]

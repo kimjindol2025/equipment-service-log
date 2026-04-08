@@ -1,7 +1,7 @@
 // equipment-service-log/routes/auth.fl
 // JWT 인증 및 관리자 로그인
 
-var JWT_SECRET = "equipment-service-log-secret-2026"
+var JWT_SECRET = env_get("JWT_SECRET") || "equipment-service-log-secret-fallback-2026"
 var ACCESS_TOKEN_EXPIRY = 3600  // 1시간
 
 // JWT 페이로드 생성
@@ -65,19 +65,23 @@ fn jwt_parse(token: str) -> any {
       // 만료 확인
       if payload.tag == "struct" {
         var exp_val = payload.fields["exp"]
-        if exp_val != null {
-          var exp = 0
-          if exp_val.tag == "i32" {
-            exp = exp_val.val
-          }
-          var now_secs = i32(now() / 1000)
-          if now_secs > exp {
-            println("[AUTH] JWT expired")
-            return none
-          }
+        // exp 필드 필수
+        if exp_val == null {
+          println("[AUTH] JWT missing exp field")
+          return none
         }
+        var exp = 0
+        if exp_val.tag == "i32" {
+          exp = exp_val.val
+        }
+        var now_secs = i32(now() / 1000)
+        if now_secs > exp {
+          println("[AUTH] JWT expired")
+          return none
+        }
+        return payload
       }
-      return payload
+      return none
     },
     Err(err) => {
       println("[AUTH] JWT parse error: " + err.val)
@@ -120,20 +124,27 @@ fn require_admin(auth_header: str) -> any {
     }
   }
 
-  // is_admin 필드 확인
+  // is_admin 필드 필수 확인
   if payload.tag == "struct" {
     var is_admin_val = payload.fields["is_admin"]
-    if is_admin_val != null {
-      var is_admin = 0
-      if is_admin_val.tag == "i32" {
-        is_admin = is_admin_val.val
+    // is_admin 필드 필수
+    if is_admin_val == null {
+      return {
+        success: false,
+        status: 403,
+        message: "Admin privileges required"
       }
-      if is_admin != 1 {
-        return {
-          success: false,
-          status: 403,
-          message: "Admin privileges required"
-        }
+    }
+
+    var is_admin = 0
+    if is_admin_val.tag == "i32" {
+      is_admin = is_admin_val.val
+    }
+    if is_admin != 1 {
+      return {
+        success: false,
+        status: 403,
+        message: "Admin privileges required"
       }
     }
 

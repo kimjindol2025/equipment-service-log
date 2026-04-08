@@ -36,17 +36,9 @@ fn admin_service_log_create(body: str) -> ApiResponse {
         return not_found_response("Equipment")
       }
 
-      // AS 이력 등록
-      var insert_sql = "INSERT INTO service_logs (equipment_id, serviced_at, service_type, symptom, action, result, parts_used, labor_cost, total_cost, technician, next_check, notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
-      var params = [equipment_id, serviced_at, service_type, symptom, action, result, parts_used, labor_cost, total_cost, technician]
-
-      if next_check != "" {
-        params = params + [next_check]
-      } else {
-        params = params + [""]
-      }
-
-      params = params + [notes]
+      // AS 이력 등록 (next_check 빈 문자열은 NULL로 처리)
+      var insert_sql = "INSERT INTO service_logs (equipment_id, serviced_at, service_type, symptom, action, result, parts_used, labor_cost, total_cost, technician, next_check, notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), $12)"
+      var params = [equipment_id, serviced_at, service_type, symptom, action, result, parts_used, labor_cost, total_cost, technician, next_check, notes]
 
       var insert_result = db_execute(insert_sql, params)
 

@@ -12,28 +12,31 @@ var JSON_HEADERS = "{\"Content-Type\": \"application/json\"}"
 
 // 성공 응답 (200)
 fn ok_response(data: str) -> ApiResponse {
+  var ts = str(now())
   ApiResponse {
     status: 200,
     headers: JSON_HEADERS,
-    body: "{\"success\":true,\"data\":" + data + ",\"timestamp\":\"2026-04-08T16:45:00Z\"}"
+    body: "{\"success\":true,\"data\":" + data + ",\"timestamp\":\"" + ts + "\"}"
   }
 }
 
 // 생성 성공 (201)
 fn created_response(data: str) -> ApiResponse {
+  var ts = str(now())
   ApiResponse {
     status: 201,
     headers: JSON_HEADERS,
-    body: "{\"success\":true,\"data\":" + data + ",\"timestamp\":\"2026-04-08T16:45:00Z\"}"
+    body: "{\"success\":true,\"data\":" + data + ",\"timestamp\":\"" + ts + "\"}"
   }
 }
 
 // 에러 응답
 fn error_response(status: i32, code: str, message: str) -> ApiResponse {
+  var ts = str(now())
   ApiResponse {
     status: status,
     headers: JSON_HEADERS,
-    body: "{\"success\":false,\"error\":\"" + message + "\",\"code\":\"" + code + "\",\"timestamp\":\"2026-04-08T16:45:00Z\"}"
+    body: "{\"success\":false,\"error\":\"" + message + "\",\"code\":\"" + code + "\",\"timestamp\":\"" + ts + "\"}"
   }
 }
 

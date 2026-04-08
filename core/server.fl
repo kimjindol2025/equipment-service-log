@@ -3,6 +3,8 @@
 
 var SERVER_PORT = 3000
 var server_id = -1
+var accept_error_count = 0
+var MAX_ACCEPT_ERRORS = 10
 
 fn main() -> void {
   println("========================================")
@@ -38,10 +40,16 @@ fn main() -> void {
   while true {
     match http_server_accept(server_id) {
       Ok(req_json) => {
+        accept_error_count = 0  // Reset on success
         handle_request(req_json)
       }
       Err(e) => {
-        println("[ERROR] accept failed: " + e.val)
+        accept_error_count = accept_error_count + 1
+        println("[ERROR] accept failed (" + str(accept_error_count) + "/" + str(MAX_ACCEPT_ERRORS) + "): " + e.val)
+        if accept_error_count >= MAX_ACCEPT_ERRORS {
+          println("[ERROR] Too many accept errors — shutting down")
+          return
+        }
       }
     }
   }
@@ -97,7 +105,9 @@ fn handle_request(req_json: str) -> void {
       http_server_respond(server_id, req_id, response.status, response.headers, response.body)
     }
     Err(e) => {
-      println("[ERROR] request parse: " + e.val)
+      println("[ERROR] request parse failed: " + e.val)
+      // Note: Cannot send error response without req_id
+      // This is a malformed HTTP request at protocol level
     }
   }
 }

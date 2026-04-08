@@ -5,11 +5,11 @@ var db: any = null
 
 // DB 연결 초기화
 fn connect_db() -> bool {
-  var host = "localhost"
-  var port = 5432
-  var user = "bigwash"
-  var password = "bigwash_pass"
-  var database = "equipment_db"
+  var host = env_get("DB_HOST") || "localhost"
+  var port = i32(env_get("DB_PORT") || "5432")
+  var user = env_get("DB_USER") || "bigwash"
+  var password = env_get("DB_PASSWORD") || "bigwash_pass"
+  var database = env_get("DB_NAME") || "equipment_db"
 
   match pg_connect(host, str(port), user, password, database) {
     Ok(conn) => {
@@ -52,7 +52,7 @@ fn db_execute(sql: str, params: [str]) -> i32 {
 
 // 트랜잭션 시작
 fn db_begin() -> void {
-  match pg_begin(db, "deferred") {
+  match pg_begin(db, "READ COMMITTED") {
     Ok(_) => { println("[DB] BEGIN transaction") }
     Err(e) => { println("[DB] BEGIN failed: " + e.val) }
   }
