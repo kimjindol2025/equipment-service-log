@@ -1003,7 +1003,7 @@ fn route_request(method: str, path: str, body: str, query: str, auth_header: str
 // equipment-service-log/core/server.fl
 // 메인 진입점: DB 연결 → 마이그레이션 → HTTP 서버 루프
 
-var SERVER_PORT = 3000
+var SERVER_PORT = 3500
 var server_id = -1
 var accept_error_count = 0
 var MAX_ACCEPT_ERRORS = 10
