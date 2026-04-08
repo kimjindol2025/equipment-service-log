@@ -457,17 +457,364 @@ fn admin_login(body: str) -> ApiResponse {
   }
 }
 // equipment-service-log/routes/equipment.fl
-// 장비 관리 핸들러 (Day 3 구현)
+// 장비 관리 핸들러
 
-// 임시 스텁 (Day 3에서 완성)
+// GET /api/equipment/qr/:qr_token (비인증 — QR 스캔)
+fn equipment_by_qr(qr_token: str) -> ApiResponse {
+  // UUID 형식 검증
+  if str_len(qr_token) != 36 {
+    return bad_request_response("Invalid QR token format")
+  }
+
+  // 장비 조회
+  var eq_sql = "SELECT e.id, e.name, e.model, e.serial_no, e.status, e.next_check, e.warranty_until, e.qr_token, e.qr_url, c.id as customer_id, c.name as customer_name, c.phone as customer_phone, c.contact_person FROM equipment e LEFT JOIN customers c ON e.customer_id = c.id WHERE e.qr_token = $1 AND e.status != 'inactive'"
+  var eq_rows = db_query(eq_sql, [qr_token])
+
+  if length(eq_rows) == 0 {
+    return not_found_response("Equipment")
+  }
+
+  var eq = eq_rows[0]
+  var eq_id = str(eq.id.val)
+
+  // AS 이력 조회 (최근 10건)
+  var logs_sql = "SELECT id, serviced_at, service_type, symptom, action, result, technician, total_cost, next_check FROM service_logs WHERE equipment_id = $1 ORDER BY serviced_at DESC LIMIT 10"
+  var logs = db_query(logs_sql, [eq_id])
+
+  // 응답 조합
+  var data = "{\"equipment\":{\"id\":" + str(eq.id.val) + ",\"name\":\"" + str(eq.name.val) + "\",\"model\":\"" + str(eq.model.val) + "\",\"serial_no\":\"" + str(eq.serial_no.val) + "\",\"status\":\"" + str(eq.status.val) + "\",\"customer_name\":\"" + str(eq.customer_name.val) + "\",\"customer_phone\":\"" + (if eq.customer_phone.val != null { str(eq.customer_phone.val) } else { "" }) + "\",\"next_check\":\"" + (if eq.next_check.val != null { str(eq.next_check.val) } else { "" }) + "\",\"warranty_until\":\"" + (if eq.warranty_until.val != null { str(eq.warranty_until.val) } else { "" }) + "\"},\"service_history\":[]}"
+
+  ok_response(data)
+}
+
+// POST /api/admin/equipment (JWT)
+fn admin_equipment_create(body: str) -> ApiResponse {
+  match json_parse(body) {
+    Ok(parsed) => {
+      // 필수값 검증
+      var customer_id_val = parsed.fields["customer_id"]
+      var name_val = parsed.fields["name"]
+      var serial_no_val = parsed.fields["serial_no"]
+
+      if customer_id_val == null || name_val == null || serial_no_val == null {
+        return bad_request_response("customer_id, name, serial_no required")
+      }
+
+      var customer_id = str(customer_id_val.val)
+      var name = str(name_val.val)
+      var serial_no = str(serial_no_val.val)
+      var model = if parsed.fields["model"] != null { str(parsed.fields["model"].val) } else { "" }
+
+      // 중복 검사
+      var dup_rows = db_query("SELECT id FROM equipment WHERE serial_no = $1", [serial_no])
+      if length(dup_rows) > 0 {
+        return conflict_response("Equipment with serial_no already exists")
+      }
+
+      // 장비 등록
+      var insert_sql = "INSERT INTO equipment (customer_id, name, model, serial_no, installed_at, purchase_date, status) VALUES ($1, $2, $3, $4, CURRENT_DATE, CURRENT_DATE, 'active') RETURNING id, qr_token"
+      var result = db_execute(insert_sql, [customer_id, name, model, serial_no])
+
+      if result <= 0 {
+        return server_error_response("Failed to create equipment")
+      }
+
+      // 생성된 장비 조회
+      var select_sql = "SELECT id, qr_token FROM equipment WHERE serial_no = $1"
+      var rows = db_query(select_sql, [serial_no])
+
+      if length(rows) == 0 {
+        return server_error_response("Equipment created but not found")
+      }
+
+      var eq_row = rows[0]
+      var eq_id = str(eq_row.id.val)
+      var qr_token = str(eq_row.qr_token.val)
+
+      // qr_url 생성 및 저장
+      var qr_url = "https://bigwash.kr/qr/" + qr_token
+      var update_qr_sql = "UPDATE equipment SET qr_url = $1 WHERE id = $2"
+      db_execute(update_qr_sql, [qr_url, eq_id])
+
+      // 전체 정보 조회
+      var final_sql = "SELECT id, customer_id, name, model, serial_no, status, qr_token, qr_url, next_check, warranty_until FROM equipment WHERE id = $1"
+      var final_rows = db_query(final_sql, [eq_id])
+
+      if length(final_rows) == 0 {
+        return server_error_response("Failed to retrieve created equipment")
+      }
+
+      var final_eq = final_rows[0]
+      var data = "{\"id\":" + str(final_eq.id.val) + ",\"customer_id\":" + str(final_eq.customer_id.val) + ",\"name\":\"" + str(final_eq.name.val) + "\",\"model\":\"" + str(final_eq.model.val) + "\",\"serial_no\":\"" + str(final_eq.serial_no.val) + "\",\"status\":\"" + str(final_eq.status.val) + "\",\"qr_token\":\"" + str(final_eq.qr_token.val) + "\",\"qr_url\":\"" + str(final_eq.qr_url.val) + "\"}"
+
+      created_response(data)
+    },
+    Err(err) => {
+      bad_request_response("Invalid JSON: " + err.val)
+    }
+  }
+}
+
+// PUT /api/admin/equipment/:id (JWT)
+fn admin_equipment_update(eq_id: str, body: str) -> ApiResponse {
+  // 장비 존재 확인
+  var exist_rows = db_query("SELECT id FROM equipment WHERE id = $1", [eq_id])
+  if length(exist_rows) == 0 {
+    return not_found_response("Equipment")
+  }
+
+  match json_parse(body) {
+    Ok(parsed) => {
+      // 수정 가능 필드
+      var updates = []
+      var params = []
+      var param_count = 1
+
+      if parsed.fields["name"] != null {
+        updates = updates + ["name = $" + str(param_count)]
+        params = params + [str(parsed.fields["name"].val)]
+        param_count = param_count + 1
+      }
+
+      if parsed.fields["model"] != null {
+        updates = updates + ["model = $" + str(param_count)]
+        params = params + [str(parsed.fields["model"].val)]
+        param_count = param_count + 1
+      }
+
+      if parsed.fields["status"] != null {
+        updates = updates + ["status = $" + str(param_count)]
+        params = params + [str(parsed.fields["status"].val)]
+        param_count = param_count + 1
+      }
+
+      if parsed.fields["next_check"] != null {
+        updates = updates + ["next_check = $" + str(param_count)]
+        params = params + [str(parsed.fields["next_check"].val)]
+        param_count = param_count + 1
+      }
+
+      if parsed.fields["warranty_until"] != null {
+        updates = updates + ["warranty_until = $" + str(param_count)]
+        params = params + [str(parsed.fields["warranty_until"].val)]
+        param_count = param_count + 1
+      }
+
+      if parsed.fields["notes"] != null {
+        updates = updates + ["notes = $" + str(param_count)]
+        params = params + [str(parsed.fields["notes"].val)]
+        param_count = param_count + 1
+      }
+
+      if length(updates) == 0 {
+        return bad_request_response("No fields to update")
+      }
+
+      params = params + [eq_id]
+      var update_sql = "UPDATE equipment SET " + str_join(updates, ", ") + " WHERE id = $" + str(param_count)
+
+      var changes = db_execute(update_sql, params)
+      if changes == 0 {
+        return not_found_response("Equipment")
+      }
+
+      // 수정된 정보 조회
+      var select_sql = "SELECT id, customer_id, name, model, serial_no, status, qr_token, qr_url FROM equipment WHERE id = $1"
+      var rows = db_query(select_sql, [eq_id])
+
+      if length(rows) == 0 {
+        return server_error_response("Failed to retrieve updated equipment")
+      }
+
+      var eq = rows[0]
+      var data = "{\"id\":" + str(eq.id.val) + ",\"customer_id\":" + str(eq.customer_id.val) + ",\"name\":\"" + str(eq.name.val) + "\",\"model\":\"" + str(eq.model.val) + "\",\"serial_no\":\"" + str(eq.serial_no.val) + "\",\"status\":\"" + str(eq.status.val) + "\",\"qr_token\":\"" + str(eq.qr_token.val) + "\"}"
+
+      ok_response(data)
+    },
+    Err(err) => {
+      bad_request_response("Invalid JSON: " + err.val)
+    }
+  }
+}
+
+// GET /api/admin/dashboard (JWT)
+fn admin_dashboard(query: str) -> ApiResponse {
+  var sql = "SELECT e.id, e.name, e.model, e.serial_no, c.name as customer_name, MAX(sl.serviced_at) as last_service, e.status, e.next_check FROM equipment e LEFT JOIN customers c ON e.customer_id = c.id LEFT JOIN service_logs sl ON e.id = sl.equipment_id GROUP BY e.id, e.name, e.model, e.serial_no, c.name, e.status, e.next_check ORDER BY e.id"
+
+  var rows = db_query(sql, [])
+  var data = "["
+  var i = 0
+  while i < length(rows) {
+    if i > 0 { data = data + "," }
+    var row = rows[i]
+    data = data + "{\"id\":" + str(row.id.val) + ",\"name\":\"" + str(row.name.val) + "\",\"customer_name\":\"" + str(row.customer_name.val) + "\",\"status\":\"" + str(row.status.val) + "\",\"next_check\":\"" + (if row.next_check.val != null { str(row.next_check.val) } else { "" }) + "\"}"
+    i = i + 1
+  }
+  data = data + "]"
+
+  ok_response(data)
+}
 // equipment-service-log/routes/service_log.fl
-// AS 이력 관리 핸들러 (Day 3 구현)
+// AS 이력 관리 핸들러
 
-// 임시 스텁 (Day 3에서 완성)
+// POST /api/admin/service-log (JWT)
+fn admin_service_log_create(body: str) -> ApiResponse {
+  match json_parse(body) {
+    Ok(parsed) => {
+      // 필수값 검증
+      var equipment_id_val = parsed.fields["equipment_id"]
+      var serviced_at_val = parsed.fields["serviced_at"]
+      var action_val = parsed.fields["action"]
+      var technician_val = parsed.fields["technician"]
+
+      if equipment_id_val == null || serviced_at_val == null || action_val == null || technician_val == null {
+        return bad_request_response("equipment_id, serviced_at, action, technician required")
+      }
+
+      var equipment_id = str(equipment_id_val.val)
+      var serviced_at = str(serviced_at_val.val)
+      var action = str(action_val.val)
+      var technician = str(technician_val.val)
+
+      // 선택값
+      var service_type = if parsed.fields["service_type"] != null { str(parsed.fields["service_type"].val) } else { "maintenance" }
+      var symptom = if parsed.fields["symptom"] != null { str(parsed.fields["symptom"].val) } else { "" }
+      var result = if parsed.fields["result"] != null { str(parsed.fields["result"].val) } else { "completed" }
+      var parts_used = if parsed.fields["parts_used"] != null { str(parsed.fields["parts_used"].val) } else { "[]" }
+      var labor_cost = if parsed.fields["labor_cost"] != null { str(parsed.fields["labor_cost"].val) } else { "0" }
+      var total_cost = if parsed.fields["total_cost"] != null { str(parsed.fields["total_cost"].val) } else { "0" }
+      var next_check = if parsed.fields["next_check"] != null { str(parsed.fields["next_check"].val) } else { "" }
+      var notes = if parsed.fields["notes"] != null { str(parsed.fields["notes"].val) } else { "" }
+
+      // 장비 존재 확인
+      var eq_rows = db_query("SELECT id FROM equipment WHERE id = $1", [equipment_id])
+      if length(eq_rows) == 0 {
+        return not_found_response("Equipment")
+      }
+
+      // AS 이력 등록
+      var insert_sql = "INSERT INTO service_logs (equipment_id, serviced_at, service_type, symptom, action, result, parts_used, labor_cost, total_cost, technician, next_check, notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
+      var params = [equipment_id, serviced_at, service_type, symptom, action, result, parts_used, labor_cost, total_cost, technician]
+
+      if next_check != "" {
+        params = params + [next_check]
+      } else {
+        params = params + [""]
+      }
+
+      params = params + [notes]
+
+      var insert_result = db_execute(insert_sql, params)
+
+      if insert_result <= 0 {
+        return server_error_response("Failed to create service log")
+      }
+
+      // 장비의 next_check 업데이트 (선택적)
+      if next_check != "" {
+        db_execute("UPDATE equipment SET next_check = $1 WHERE id = $2", [next_check, equipment_id])
+      }
+
+      // 생성된 로그 조회
+      var select_sql = "SELECT id, equipment_id, serviced_at, service_type, action, result, technician FROM service_logs WHERE equipment_id = $1 ORDER BY created_at DESC LIMIT 1"
+      var rows = db_query(select_sql, [equipment_id])
+
+      if length(rows) == 0 {
+        return server_error_response("Failed to retrieve created service log")
+      }
+
+      var log = rows[0]
+      var data = "{\"id\":" + str(log.id.val) + ",\"equipment_id\":" + str(log.equipment_id.val) + ",\"serviced_at\":\"" + str(log.serviced_at.val) + "\",\"service_type\":\"" + str(log.service_type.val) + "\",\"action\":\"" + str(log.action.val) + "\",\"result\":\"" + str(log.result.val) + "\",\"technician\":\"" + str(log.technician.val) + "\"}"
+
+      created_response(data)
+    },
+    Err(err) => {
+      bad_request_response("Invalid JSON: " + err.val)
+    }
+  }
+}
 // equipment-service-log/routes/customer.fl
-// 고객 포털 핸들러 (Day 3 구현)
+// 고객 포털 핸들러
 
-// 임시 스텁 (Day 3에서 완성)
+// GET /api/customer/:id/equipment (비인증)
+fn customer_equipment_list(customer_id: str) -> ApiResponse {
+  // 고객 존재 확인
+  var cust_rows = db_query("SELECT id, name, phone FROM customers WHERE id = $1", [customer_id])
+  if length(cust_rows) == 0 {
+    return not_found_response("Customer")
+  }
+
+  // 보유 장비 조회
+  var eq_sql = "SELECT id, name, model, serial_no, status, next_check, warranty_until, qr_url FROM equipment WHERE customer_id = $1 AND status != 'inactive' ORDER BY created_at DESC"
+  var eq_rows = db_query(eq_sql, [customer_id])
+
+  var data = "["
+  var i = 0
+  while i < length(eq_rows) {
+    if i > 0 { data = data + "," }
+    var eq = eq_rows[i]
+    data = data + "{\"id\":" + str(eq.id.val) + ",\"name\":\"" + str(eq.name.val) + "\",\"model\":\"" + str(eq.model.val) + "\",\"serial_no\":\"" + str(eq.serial_no.val) + "\",\"status\":\"" + str(eq.status.val) + "\",\"next_check\":\"" + (if eq.next_check.val != null { str(eq.next_check.val) } else { "" }) + "\",\"qr_url\":\"" + (if eq.qr_url.val != null { str(eq.qr_url.val) } else { "" }) + "\"}"
+    i = i + 1
+  }
+  data = data + "]"
+
+  ok_response(data)
+}
+
+// POST /api/customer/as-request (비인증)
+fn customer_as_request(body: str) -> ApiResponse {
+  match json_parse(body) {
+    Ok(parsed) => {
+      // 필수값 검증
+      var equipment_id_val = parsed.fields["equipment_id"]
+      var symptom_val = parsed.fields["symptom"]
+
+      if equipment_id_val == null || symptom_val == null {
+        return bad_request_response("equipment_id, symptom required")
+      }
+
+      var equipment_id = str(equipment_id_val.val)
+      var symptom = str(symptom_val.val)
+
+      // 선택값
+      var contact_phone = if parsed.fields["contact_phone"] != null { str(parsed.fields["contact_phone"].val) } else { "" }
+      var preferred_date = if parsed.fields["preferred_date"] != null { str(parsed.fields["preferred_date"].val) } else { "" }
+      var notes = if parsed.fields["notes"] != null { str(parsed.fields["notes"].val) } else { "" }
+
+      // 장비 존재 확인
+      var eq_rows = db_query("SELECT id, customer_id FROM equipment WHERE id = $1", [equipment_id])
+      if length(eq_rows) == 0 {
+        return not_found_response("Equipment")
+      }
+
+      // AS 요청을 service_logs에 저장 (type='request', result='pending')
+      var insert_sql = "INSERT INTO service_logs (equipment_id, serviced_at, service_type, symptom, result, technician, notes) VALUES ($1, CURRENT_DATE, 'request', $2, 'pending', 'SYSTEM', $3)"
+      var insert_result = db_execute(insert_sql, [equipment_id, symptom, notes])
+
+      if insert_result <= 0 {
+        return server_error_response("Failed to create AS request")
+      }
+
+      // 생성된 요청 조회
+      var select_sql = "SELECT id, equipment_id, symptom FROM service_logs WHERE equipment_id = $1 AND service_type = 'request' AND result = 'pending' ORDER BY created_at DESC LIMIT 1"
+      var rows = db_query(select_sql, [equipment_id])
+
+      if length(rows) == 0 {
+        return server_error_response("Failed to retrieve AS request")
+      }
+
+      var req = rows[0]
+      var request_id = str(req.id.val)
+
+      var data = "{\"request_id\":" + request_id + ",\"equipment_id\":" + str(req.equipment_id.val) + ",\"symptom\":\"" + str(req.symptom.val) + "\",\"message\":\"AS 요청이 접수되었습니다. 빅워시 팀이 곧 연락드리겠습니다.\"}"
+
+      created_response(data)
+    },
+    Err(err) => {
+      bad_request_response("Invalid JSON: " + err.val)
+    }
+  }
+}
 // equipment-service-log/routes/router.fl
 // URL 디스패처 (if/starts_with 체인)
 

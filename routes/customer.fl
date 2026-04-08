@@ -1,4 +1,82 @@
 // equipment-service-log/routes/customer.fl
-// 고객 포털 핸들러 (Day 3 구현)
+// 고객 포털 핸들러
 
-// 임시 스텁 (Day 3에서 완성)
+// GET /api/customer/:id/equipment (비인증)
+fn customer_equipment_list(customer_id: str) -> ApiResponse {
+  // 고객 존재 확인
+  var cust_rows = db_query("SELECT id, name, phone FROM customers WHERE id = $1", [customer_id])
+  if length(cust_rows) == 0 {
+    return not_found_response("Customer")
+  }
+
+  // 보유 장비 조회
+  var eq_sql = "SELECT id, name, model, serial_no, status, next_check, warranty_until, qr_url FROM equipment WHERE customer_id = $1 AND status != 'inactive' ORDER BY created_at DESC"
+  var eq_rows = db_query(eq_sql, [customer_id])
+
+  var data = "["
+  var i = 0
+  while i < length(eq_rows) {
+    if i > 0 { data = data + "," }
+    var eq = eq_rows[i]
+    data = data + "{\"id\":" + str(eq.id.val) + ",\"name\":\"" + str(eq.name.val) + "\",\"model\":\"" + str(eq.model.val) + "\",\"serial_no\":\"" + str(eq.serial_no.val) + "\",\"status\":\"" + str(eq.status.val) + "\",\"next_check\":\"" + (if eq.next_check.val != null { str(eq.next_check.val) } else { "" }) + "\",\"qr_url\":\"" + (if eq.qr_url.val != null { str(eq.qr_url.val) } else { "" }) + "\"}"
+    i = i + 1
+  }
+  data = data + "]"
+
+  ok_response(data)
+}
+
+// POST /api/customer/as-request (비인증)
+fn customer_as_request(body: str) -> ApiResponse {
+  match json_parse(body) {
+    Ok(parsed) => {
+      // 필수값 검증
+      var equipment_id_val = parsed.fields["equipment_id"]
+      var symptom_val = parsed.fields["symptom"]
+
+      if equipment_id_val == null || symptom_val == null {
+        return bad_request_response("equipment_id, symptom required")
+      }
+
+      var equipment_id = str(equipment_id_val.val)
+      var symptom = str(symptom_val.val)
+
+      // 선택값
+      var contact_phone = if parsed.fields["contact_phone"] != null { str(parsed.fields["contact_phone"].val) } else { "" }
+      var preferred_date = if parsed.fields["preferred_date"] != null { str(parsed.fields["preferred_date"].val) } else { "" }
+      var notes = if parsed.fields["notes"] != null { str(parsed.fields["notes"].val) } else { "" }
+
+      // 장비 존재 확인
+      var eq_rows = db_query("SELECT id, customer_id FROM equipment WHERE id = $1", [equipment_id])
+      if length(eq_rows) == 0 {
+        return not_found_response("Equipment")
+      }
+
+      // AS 요청을 service_logs에 저장 (type='request', result='pending')
+      var insert_sql = "INSERT INTO service_logs (equipment_id, serviced_at, service_type, symptom, result, technician, notes) VALUES ($1, CURRENT_DATE, 'request', $2, 'pending', 'SYSTEM', $3)"
+      var insert_result = db_execute(insert_sql, [equipment_id, symptom, notes])
+
+      if insert_result <= 0 {
+        return server_error_response("Failed to create AS request")
+      }
+
+      // 생성된 요청 조회
+      var select_sql = "SELECT id, equipment_id, symptom FROM service_logs WHERE equipment_id = $1 AND service_type = 'request' AND result = 'pending' ORDER BY created_at DESC LIMIT 1"
+      var rows = db_query(select_sql, [equipment_id])
+
+      if length(rows) == 0 {
+        return server_error_response("Failed to retrieve AS request")
+      }
+
+      var req = rows[0]
+      var request_id = str(req.id.val)
+
+      var data = "{\"request_id\":" + request_id + ",\"equipment_id\":" + str(req.equipment_id.val) + ",\"symptom\":\"" + str(req.symptom.val) + "\",\"message\":\"AS 요청이 접수되었습니다. 빅워시 팀이 곧 연락드리겠습니다.\"}"
+
+      created_response(data)
+    },
+    Err(err) => {
+      bad_request_response("Invalid JSON: " + err.val)
+    }
+  }
+}

@@ -1,4 +1,79 @@
 // equipment-service-log/routes/service_log.fl
-// AS 이력 관리 핸들러 (Day 3 구현)
+// AS 이력 관리 핸들러
 
-// 임시 스텁 (Day 3에서 완성)
+// POST /api/admin/service-log (JWT)
+fn admin_service_log_create(body: str) -> ApiResponse {
+  match json_parse(body) {
+    Ok(parsed) => {
+      // 필수값 검증
+      var equipment_id_val = parsed.fields["equipment_id"]
+      var serviced_at_val = parsed.fields["serviced_at"]
+      var action_val = parsed.fields["action"]
+      var technician_val = parsed.fields["technician"]
+
+      if equipment_id_val == null || serviced_at_val == null || action_val == null || technician_val == null {
+        return bad_request_response("equipment_id, serviced_at, action, technician required")
+      }
+
+      var equipment_id = str(equipment_id_val.val)
+      var serviced_at = str(serviced_at_val.val)
+      var action = str(action_val.val)
+      var technician = str(technician_val.val)
+
+      // 선택값
+      var service_type = if parsed.fields["service_type"] != null { str(parsed.fields["service_type"].val) } else { "maintenance" }
+      var symptom = if parsed.fields["symptom"] != null { str(parsed.fields["symptom"].val) } else { "" }
+      var result = if parsed.fields["result"] != null { str(parsed.fields["result"].val) } else { "completed" }
+      var parts_used = if parsed.fields["parts_used"] != null { str(parsed.fields["parts_used"].val) } else { "[]" }
+      var labor_cost = if parsed.fields["labor_cost"] != null { str(parsed.fields["labor_cost"].val) } else { "0" }
+      var total_cost = if parsed.fields["total_cost"] != null { str(parsed.fields["total_cost"].val) } else { "0" }
+      var next_check = if parsed.fields["next_check"] != null { str(parsed.fields["next_check"].val) } else { "" }
+      var notes = if parsed.fields["notes"] != null { str(parsed.fields["notes"].val) } else { "" }
+
+      // 장비 존재 확인
+      var eq_rows = db_query("SELECT id FROM equipment WHERE id = $1", [equipment_id])
+      if length(eq_rows) == 0 {
+        return not_found_response("Equipment")
+      }
+
+      // AS 이력 등록
+      var insert_sql = "INSERT INTO service_logs (equipment_id, serviced_at, service_type, symptom, action, result, parts_used, labor_cost, total_cost, technician, next_check, notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
+      var params = [equipment_id, serviced_at, service_type, symptom, action, result, parts_used, labor_cost, total_cost, technician]
+
+      if next_check != "" {
+        params = params + [next_check]
+      } else {
+        params = params + [""]
+      }
+
+      params = params + [notes]
+
+      var insert_result = db_execute(insert_sql, params)
+
+      if insert_result <= 0 {
+        return server_error_response("Failed to create service log")
+      }
+
+      // 장비의 next_check 업데이트 (선택적)
+      if next_check != "" {
+        db_execute("UPDATE equipment SET next_check = $1 WHERE id = $2", [next_check, equipment_id])
+      }
+
+      // 생성된 로그 조회
+      var select_sql = "SELECT id, equipment_id, serviced_at, service_type, action, result, technician FROM service_logs WHERE equipment_id = $1 ORDER BY created_at DESC LIMIT 1"
+      var rows = db_query(select_sql, [equipment_id])
+
+      if length(rows) == 0 {
+        return server_error_response("Failed to retrieve created service log")
+      }
+
+      var log = rows[0]
+      var data = "{\"id\":" + str(log.id.val) + ",\"equipment_id\":" + str(log.equipment_id.val) + ",\"serviced_at\":\"" + str(log.serviced_at.val) + "\",\"service_type\":\"" + str(log.service_type.val) + "\",\"action\":\"" + str(log.action.val) + "\",\"result\":\"" + str(log.result.val) + "\",\"technician\":\"" + str(log.technician.val) + "\"}"
+
+      created_response(data)
+    },
+    Err(err) => {
+      bad_request_response("Invalid JSON: " + err.val)
+    }
+  }
+}
