@@ -59,9 +59,46 @@ fn route_request(method: str, path: str, body: str, query: str, auth_header: str
     }
   }
 
-  // 9. POST /api/customer/as-request (비인증)
+  // 9. POST /api/customer/lookup (비인증) — 전화번호로 고객 조회
+  if path == "/api/customer/lookup" && method == "POST" {
+    return customer_lookup(body)
+  }
+
+  // 10. POST /api/customer/as-request (비인증)
   if path == "/api/customer/as-request" && method == "POST" {
     return customer_as_request(body)
+  }
+
+  // 11. GET / → 고객 포털 리다이렉트
+  if path == "/" && method == "GET" {
+    var redirect_html = "<html><head><meta http-equiv=\"refresh\" content=\"0; url=/customer\"></head></html>"
+    return ApiResponse {
+      status: 302,
+      headers: "{\"Location\": \"/customer\", \"Content-Type\": \"text/html\"}",
+      body: redirect_html
+    }
+  }
+
+  // 12. GET /customer (비인증) — 고객 포털 HTML
+  if path == "/customer" && method == "GET" {
+    // 실제 구현 시 file_read()로 web/dist/customer.html 읽기
+    var html = "<!DOCTYPE html><html><head><title>빅워시 고객포털</title></head><body><h1>고객 포털 준비 중</h1><p>FreeLang Frontend 컴파일 예정</p></body></html>"
+    return ApiResponse {
+      status: 200,
+      headers: "{\"Content-Type\": \"text/html; charset=utf-8\"}",
+      body: html
+    }
+  }
+
+  // 13. GET /admin (비인증) — 관리자 포털 HTML
+  if path == "/admin" && method == "GET" {
+    // 실제 구현 시 file_read()로 web/dist/admin.html 읽기
+    var html = "<!DOCTYPE html><html><head><title>빅워시 관리자</title></head><body><h1>관리자 포털 준비 중</h1><p>FreeLang Frontend 컴파일 예정</p></body></html>"
+    return ApiResponse {
+      status: 200,
+      headers: "{\"Content-Type\": \"text/html; charset=utf-8\"}",
+      body: html
+    }
   }
 
   // 404 Not Found

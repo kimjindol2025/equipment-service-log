@@ -1,6 +1,53 @@
 // equipment-service-log/routes/customer.fl
 // 고객 포털 핸들러
 
+// POST /api/customer/lookup (비인증) — 전화번호로 고객 및 장비 조회
+fn customer_lookup(body: str) -> ApiResponse {
+  match json_parse(body) {
+    Ok(parsed) => {
+      var phone_val = parsed.fields["phone"]
+      if phone_val == null {
+        return bad_request_response("phone required")
+      }
+
+      var phone = str(phone_val.val)
+
+      // 전화번호로 고객 조회
+      var cust_rows = db_query("SELECT id, name FROM customers WHERE phone = $1", [phone])
+      if length(cust_rows) == 0 {
+        return not_found_response("Customer with this phone")
+      }
+
+      var cust = cust_rows[0]
+      var customer_id = str(cust.id.val)
+      var customer_name = str(cust.name.val)
+
+      // 고객의 보유 장비 조회 (active만)
+      var eq_sql = "SELECT id, name, model, serial_no, status, next_check, qr_url FROM equipment WHERE customer_id = $1 AND status != 'inactive' ORDER BY created_at DESC"
+      var eq_rows = db_query(eq_sql, [customer_id])
+
+      // equipment 배열 구성
+      var eq_array = "["
+      var i = 0
+      while i < length(eq_rows) {
+        if i > 0 { eq_array = eq_array + "," }
+        var eq = eq_rows[i]
+        eq_array = eq_array + "{\"id\":" + str(eq.id.val) + ",\"name\":\"" + str(eq.name.val) + "\",\"model\":\"" + str(eq.model.val) + "\",\"serial_no\":\"" + str(eq.serial_no.val) + "\",\"status\":\"" + str(eq.status.val) + "\",\"next_check\":\"" + (if eq.next_check.val != null { str(eq.next_check.val) } else { "" }) + "\",\"qr_url\":\"" + (if eq.qr_url.val != null { str(eq.qr_url.val) } else { "" }) + "\"}"
+        i = i + 1
+      }
+      eq_array = eq_array + "]"
+
+      // 응답 구성
+      var data = "{\"customer_id\":" + customer_id + ",\"customer_name\":\"" + customer_name + "\",\"equipment\":" + eq_array + "}"
+
+      ok_response(data)
+    },
+    Err(err) => {
+      bad_request_response("Invalid JSON: " + err.val)
+    }
+  }
+}
+
 // GET /api/customer/:id/equipment (비인증)
 fn customer_equipment_list(customer_id: str) -> ApiResponse {
   // 고객 존재 확인

@@ -1,0 +1,505 @@
+// 빅워시 관리자 포털
+// 로그인 → 대시보드 → 장비 관리 + AS 이력 등록 + QR 인쇄
+
+app "빅워시 관리자" {
+  // 화면 상태
+  state view: string = "login"  // login | dashboard | detail | service-log | qr-print
+
+  // 인증
+  state token: string = ""
+  state username: string = ""
+
+  // 로그인 폼
+  state loginId: string = ""
+  state loginPassword: string = ""
+
+  // 대시보드
+  state equipmentList: array = []
+  state selectedEq: object = null
+
+  // 장비 등록 폼
+  state newEqCustomerId: string = ""
+  state newEqName: string = ""
+  state newEqModel: string = ""
+  state newEqSerialNo: string = ""
+
+  // AS 이력 등록 폼
+  state logDate: string = ""
+  state logAction: string = ""
+  state logTechnician: string = ""
+  state logServiceType: string = "maintenance"
+  state logSymptom: string = ""
+  state logResult: string = "completed"
+  state logCost: string = ""
+
+  // 상태 플래그
+  state loading: bool = false
+  state error: string = ""
+  state success: string = ""
+
+  // ===== 계산 속성 =====
+  computed isLoggedIn {
+    return str_len(token) > 0
+  }
+
+  computed canCreateEquipment {
+    return str_len(newEqCustomerId) > 0 && str_len(newEqName) > 0 && str_len(newEqSerialNo) > 0
+  }
+
+  computed canCreateServiceLog {
+    return selectedEq != null && str_len(logDate) > 0 && str_len(logAction) > 0 && str_len(logTechnician) > 0
+  }
+
+  // ===== 함수 =====
+
+  // localStorage 헬퍼
+  fn getToken() {
+    // 실제 구현에서는 localStorage.getItem('token') 호출
+    return token
+  }
+
+  fn setToken(t: string) {
+    token = t
+    // localStorage.setItem('token', t) 호출
+  }
+
+  // 로그인
+  fn login() {
+    if str_len(loginId) == 0 || str_len(loginPassword) == 0 {
+      error = "아이디와 비밀번호를 입력해주세요"
+      return
+    }
+
+    loading = true
+    error = ""
+    success = ""
+
+    fetch("/api/admin/login", {
+      method: "POST",
+      body: { username: loginId, password: loginPassword }
+    })
+    .then(res => {
+      if res.ok {
+        var data = json_parse(res.body)
+        token = str(data.fields["token"].val)
+        username = str(data.fields["username"].val)
+        setToken(token)
+        view = "dashboard"
+        loadDashboard()
+      } else {
+        error = "아이디 또는 비밀번호가 틀렸습니다"
+      }
+    })
+    .catch(e => {
+      error = "로그인 실패: " + str(e)
+    })
+    .finally(() => {
+      loading = false
+    })
+  }
+
+  // 대시보드 로드
+  fn loadDashboard() {
+    loading = true
+    error = ""
+
+    fetch("/api/admin/dashboard", {
+      method: "GET",
+      headers: { "Authorization": "Bearer " + token }
+    })
+    .then(res => {
+      if res.ok {
+        var data = json_parse(res.body)
+        // equipmentList 파싱 (배열)
+        success = "장비 목록을 불러왔습니다"
+      } else if res.status == 401 {
+        error = "세션 만료. 다시 로그인해주세요"
+        logout()
+      } else {
+        error = "장비 목록 불러오기 실패"
+      }
+    })
+    .catch(e => {
+      error = "네트워크 오류: " + str(e)
+    })
+    .finally(() => {
+      loading = false
+    })
+  }
+
+  // 로그아웃
+  fn logout() {
+    token = ""
+    username = ""
+    view = "login"
+    loginId = ""
+    loginPassword = ""
+    error = ""
+    success = ""
+  }
+
+  // 장비 등록
+  fn createEquipment() {
+    if !canCreateEquipment {
+      error = "필수 항목을 입력해주세요"
+      return
+    }
+
+    loading = true
+    error = ""
+
+    fetch("/api/admin/equipment", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token },
+      body: {
+        customer_id: i32(newEqCustomerId),
+        name: newEqName,
+        model: newEqModel,
+        serial_no: newEqSerialNo
+      }
+    })
+    .then(res => {
+      if res.ok {
+        success = "장비가 등록되었습니다"
+        newEqCustomerId = ""
+        newEqName = ""
+        newEqModel = ""
+        newEqSerialNo = ""
+        loadDashboard()
+      } else {
+        error = "장비 등록 실패"
+      }
+    })
+    .catch(e => {
+      error = "네트워크 오류: " + str(e)
+    })
+    .finally(() => {
+      loading = false
+    })
+  }
+
+  // AS 이력 등록
+  fn createServiceLog() {
+    if !canCreateServiceLog {
+      error = "필수 항목을 입력해주세요"
+      return
+    }
+
+    loading = true
+    error = ""
+
+    fetch("/api/admin/service-log", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token },
+      body: {
+        equipment_id: selectedEq.id,
+        serviced_at: logDate,
+        action: logAction,
+        technician: logTechnician,
+        service_type: logServiceType,
+        symptom: logSymptom,
+        result: logResult,
+        total_cost: str_len(logCost) > 0 ? i32(logCost) : 0
+      }
+    })
+    .then(res => {
+      if res.ok {
+        success = "AS 이력이 등록되었습니다"
+        logDate = ""
+        logAction = ""
+        logTechnician = ""
+        logSymptom = ""
+        logCost = ""
+        view = "dashboard"
+        loadDashboard()
+      } else {
+        error = "AS 이력 등록 실패"
+      }
+    })
+    .catch(e => {
+      error = "네트워크 오류: " + str(e)
+    })
+    .finally(() => {
+      loading = false
+    })
+  }
+
+  // QR 인쇄 페이지 이동
+  fn showQrPrint(eq: object) {
+    selectedEq = eq
+    view = "qr-print"
+  }
+
+  // ===== HTML 렌더링 =====
+
+  <div class="container" style="padding: 20px; max-width: 1200px; margin: 0 auto; font-family: Arial, sans-serif;">
+
+    <!-- 헤더 -->
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px; border-bottom: 2px solid #333; padding-bottom: 15px;">
+      <h1 style="margin: 0; color: #333;">빅워시 관리자</h1>
+      <div v-if="isLoggedIn" style="text-align: right;">
+        <p style="margin: 0; color: #666;">사용자: <strong>{{ username }}</strong></p>
+        <button
+          @click="logout"
+          style="padding: 8px 16px; background-color: #999; color: white; border: none; border-radius: 4px; cursor: pointer; margin-top: 10px;"
+        >
+          로그아웃
+        </button>
+      </div>
+    </div>
+
+    <!-- 에러/성공 메시지 -->
+    <div v-if="error != ''" style="padding: 10px; margin: 10px 0; background-color: #ffebee; border: 1px solid #ef5350; border-radius: 4px; color: #c62828;">
+      {{ error }}
+    </div>
+    <div v-if="success != ''" style="padding: 10px; margin: 10px 0; background-color: #c8e6c9; border: 1px solid #4CAF50; border-radius: 4px; color: #2e7d32;">
+      {{ success }}
+    </div>
+
+    <!-- [로그인 화면] -->
+    <div v-if="view == 'login'" style="max-width: 400px; margin: 50px auto;">
+      <h2 style="text-align: center;">로그인</h2>
+      <form style="padding: 20px; border: 1px solid #ddd; border-radius: 8px; background-color: #f9f9f9;">
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">아이디</label>
+          <input
+            v-model="loginId"
+            type="text"
+            placeholder="admin"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;"
+          />
+        </div>
+
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">비밀번호</label>
+          <input
+            v-model="loginPassword"
+            type="password"
+            placeholder="••••••••"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;"
+          />
+        </div>
+
+        <button
+          @click="login"
+          :disabled="loading"
+          type="button"
+          style="width: 100%; padding: 10px; background-color: #2196F3; color: white; border: none; border-radius: 4px; font-weight: bold; cursor: pointer;"
+        >
+          {{ loading ? "로그인 중..." : "로그인" }}
+        </button>
+      </form>
+    </div>
+
+    <!-- [대시보드 화면] -->
+    <div v-if="view == 'dashboard' && isLoggedIn">
+      <h2>장비 관리</h2>
+
+      <div style="margin-bottom: 20px;">
+        <button
+          @click="view = 'detail'"
+          style="padding: 10px 20px; background-color: #4CAF50; color: white; border: none; border-radius: 4px; cursor: pointer; margin-right: 10px;"
+        >
+          + 새 장비 등록
+        </button>
+      </div>
+
+      <div style="padding: 15px; background-color: #f0f0f0; border-radius: 4px; margin-bottom: 20px;">
+        <p style="margin: 0; color: #666;">총 장비: <strong>0개</strong> (로드 예정)</p>
+      </div>
+
+      <div style="overflow-x: auto;">
+        <table style="width: 100%; border-collapse: collapse; background-color: white;">
+          <thead style="background-color: #f0f0f0;">
+            <tr>
+              <th style="border: 1px solid #ddd; padding: 10px; text-align: left;">장비명</th>
+              <th style="border: 1px solid #ddd; padding: 10px; text-align: left;">모델</th>
+              <th style="border: 1px solid #ddd; padding: 10px; text-align: left;">고객</th>
+              <th style="border: 1px solid #ddd; padding: 10px; text-align: left;">상태</th>
+              <th style="border: 1px solid #ddd; padding: 10px; text-align: left;">다음점검</th>
+              <th style="border: 1px solid #ddd; padding: 10px; text-align: center;">작업</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td colspan="6" style="padding: 20px; text-align: center; color: #999;">장비 데이터 로드 예정</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- [장비 상세/등록 화면] -->
+    <div v-if="view == 'detail' && isLoggedIn">
+      <div style="margin-bottom: 20px;">
+        <button
+          @click="view = 'dashboard'"
+          style="padding: 8px 16px; background-color: #999; color: white; border: none; border-radius: 4px; cursor: pointer;"
+        >
+          ← 돌아가기
+        </button>
+      </div>
+
+      <h2>새 장비 등록</h2>
+
+      <form style="max-width: 600px; padding: 20px; border: 1px solid #ddd; border-radius: 8px; background-color: #f9f9f9;">
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">고객 ID <span style="color: red;">*</span></label>
+          <input
+            v-model="newEqCustomerId"
+            type="text"
+            placeholder="예: 5"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;"
+          />
+        </div>
+
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">장비명 <span style="color: red;">*</span></label>
+          <input
+            v-model="newEqName"
+            type="text"
+            placeholder="예: 세탁기 A"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;"
+          />
+        </div>
+
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">모델</label>
+          <input
+            v-model="newEqModel"
+            type="text"
+            placeholder="예: BW-3000"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;"
+          />
+        </div>
+
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">시리얼번호 <span style="color: red;">*</span></label>
+          <input
+            v-model="newEqSerialNo"
+            type="text"
+            placeholder="예: SN-20240001"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;"
+          />
+        </div>
+
+        <button
+          @click="createEquipment"
+          :disabled="!canCreateEquipment || loading"
+          type="button"
+          style="width: 100%; padding: 12px; background-color: #4CAF50; color: white; border: none; border-radius: 4px; font-weight: bold; cursor: pointer;"
+        >
+          {{ loading ? "등록 중..." : "장비 등록" }}
+        </button>
+      </form>
+    </div>
+
+    <!-- [AS 이력 등록 화면] -->
+    <div v-if="view == 'service-log' && isLoggedIn && selectedEq">
+      <div style="margin-bottom: 20px;">
+        <button
+          @click="view = 'dashboard'"
+          style="padding: 8px 16px; background-color: #999; color: white; border: none; border-radius: 4px; cursor: pointer;"
+        >
+          ← 돌아가기
+        </button>
+      </div>
+
+      <h2>AS 이력 등록 - {{ selectedEq.name }}</h2>
+
+      <form style="max-width: 600px; padding: 20px; border: 1px solid #ddd; border-radius: 8px; background-color: #f9f9f9;">
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">날짜 <span style="color: red;">*</span></label>
+          <input
+            v-model="logDate"
+            type="date"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;"
+          />
+        </div>
+
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">작업 내용 <span style="color: red;">*</span></label>
+          <textarea
+            v-model="logAction"
+            placeholder="예: 모터 교체"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; resize: vertical; min-height: 80px;"
+          ></textarea>
+        </div>
+
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">담당자 <span style="color: red;">*</span></label>
+          <input
+            v-model="logTechnician"
+            type="text"
+            placeholder="예: 김기사"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;"
+          />
+        </div>
+
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">서비스 유형</label>
+          <select
+            v-model="logServiceType"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;"
+          >
+            <option value="maintenance">정기점검</option>
+            <option value="repair">수리</option>
+            <option value="replacement">부품교체</option>
+            <option value="inspection">검사</option>
+          </select>
+        </div>
+
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">비용</label>
+          <input
+            v-model="logCost"
+            type="number"
+            placeholder="0"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;"
+          />
+        </div>
+
+        <button
+          @click="createServiceLog"
+          :disabled="!canCreateServiceLog || loading"
+          type="button"
+          style="width: 100%; padding: 12px; background-color: #2196F3; color: white; border: none; border-radius: 4px; font-weight: bold; cursor: pointer;"
+        >
+          {{ loading ? "등록 중..." : "AS 이력 등록" }}
+        </button>
+      </form>
+    </div>
+
+    <!-- [QR 인쇄 화면] -->
+    <div v-if="view == 'qr-print' && selectedEq">
+      <div style="margin-bottom: 20px;">
+        <button
+          @click="view = 'dashboard'"
+          style="padding: 8px 16px; background-color: #999; color: white; border: none; border-radius: 4px; cursor: pointer; margin-right: 10px;"
+        >
+          ← 돌아가기
+        </button>
+        <button
+          @click="window.print()"
+          style="padding: 8px 16px; background-color: #FF9800; color: white; border: none; border-radius: 4px; cursor: pointer;"
+        >
+          🖨️ 인쇄
+        </button>
+      </div>
+
+      <div style="text-align: center; padding: 40px; background-color: white; border: 2px solid #333; display: inline-block; width: 300px;">
+        <div style="font-size: 24px; margin-bottom: 20px;">
+          🔲 QR 코드
+          ({{selectedEq.qr_url}})
+        </div>
+        <h3 style="margin: 20px 0 5px 0;">{{ selectedEq.name }}</h3>
+        <p style="margin: 5px 0; color: #666; font-size: 14px;">{{ selectedEq.serial_no }}</p>
+        <p style="margin: 15px 0 0 0; font-size: 12px; color: #999;">{{ selectedEq.qr_url }}</p>
+      </div>
+
+      <p style="margin-top: 30px; color: #666; font-size: 14px;">
+        <strong>인쇄 팁:</strong> A4 QR 스티커에 맞춰 인쇄하세요.
+      </p>
+    </div>
+  </div>
+}

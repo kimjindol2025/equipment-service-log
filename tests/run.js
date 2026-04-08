@@ -74,11 +74,16 @@ if (combinedExists) {
   assert('/api/admin/equipment 경로 포함', content.includes('/api/admin/equipment'));
   assert('/api/admin/dashboard 경로 포함', content.includes('/api/admin/dashboard'));
   assert('/api/admin/service-log 경로 포함', content.includes('/api/admin/service-log'));
+  assert('/api/customer/lookup 경로 포함', content.includes('/api/customer/lookup'));
   assert('/api/customer/as-request 경로 포함', content.includes('/api/customer/as-request'));
 
   // 서버 메인
   assert('main() 함수 포함', content.includes('fn main() -> void'));
   assert('route_request 함수 포함', content.includes('fn route_request'));
+
+  // 정적 파일 서빙
+  assert('/customer 경로 포함', content.includes('/customer'));
+  assert('/admin 경로 포함', content.includes('/admin'));
 }
 
 const schemaExists = fs.existsSync(schemaFile);

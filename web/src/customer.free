@@ -1,0 +1,367 @@
+// 빅워시 고객 포털
+// 전화번호로 장비 이력 조회 + QR 스캔 + AS 요청
+
+app "빅워시 고객포털" {
+  // 화면 상태 관리
+  state view: string = "main"  // main | list | detail | request
+
+  // 조회 입력값
+  state phone: string = ""
+  state qrToken: string = ""
+
+  // 조회 결과
+  state customerId: i32 = 0
+  state customerName: string = ""
+  state equipment: array = []
+  state selectedEq: object = null
+  state history: array = []
+
+  // AS 요청 폼
+  state symptom: string = ""
+  state contactPhone: string = ""
+  state preferredDate: string = ""
+  state notes: string = ""
+
+  // 상태 플래그
+  state loading: bool = false
+  state error: string = ""
+  state submitDone: bool = false
+
+  // ===== 계산 속성 =====
+  computed hasEquipment {
+    return length(equipment) > 0
+  }
+
+  computed canSubmitRequest {
+    return str_len(symptom) > 0 && selectedEq != null
+  }
+
+  // ===== 함수 =====
+
+  // 전화번호로 고객 및 장비 조회
+  fn lookupByPhone() {
+    if str_len(phone) == 0 {
+      error = "전화번호를 입력해주세요"
+      return
+    }
+
+    loading = true
+    error = ""
+
+    fetch("/api/customer/lookup", {
+      method: "POST",
+      body: { phone: phone }
+    })
+    .then(res => {
+      if res.ok {
+        var data = json_parse(res.body)
+        customerId = data.fields["customer_id"].val
+        customerName = str(data.fields["customer_name"].val)
+        // equipment 배열은 나중에 파싱
+        view = "list"
+      } else {
+        error = "전화번호를 찾을 수 없습니다"
+      }
+    })
+    .catch(e => {
+      error = "네트워크 오류: " + str(e)
+    })
+    .finally(() => {
+      loading = false
+    })
+  }
+
+  // QR 토큰으로 직접 조회
+  fn lookupByQrToken() {
+    if str_len(qrToken) == 0 {
+      error = "QR 코드를 입력해주세요"
+      return
+    }
+
+    loading = true
+    error = ""
+
+    fetch("/api/equipment/qr/" + qrToken, {
+      method: "GET"
+    })
+    .then(res => {
+      if res.ok {
+        // 장비 상세 페이지로 이동
+        view = "detail"
+      } else {
+        error = "장비를 찾을 수 없습니다"
+      }
+    })
+    .catch(e => {
+      error = "네트워크 오류: " + str(e)
+    })
+    .finally(() => {
+      loading = false
+    })
+  }
+
+  // 메인으로 돌아가기
+  fn goBack() {
+    view = "main"
+    phone = ""
+    qrToken = ""
+    error = ""
+  }
+
+  // AS 요청 제출
+  fn submitAsRequest() {
+    if !canSubmitRequest {
+      error = "필수 항목을 입력해주세요"
+      return
+    }
+
+    loading = true
+    error = ""
+
+    var req_body = {
+      equipment_id: selectedEq.id,
+      symptom: symptom,
+      customer_id: customerId
+    }
+
+    if str_len(contactPhone) > 0 {
+      req_body.contact_phone = contactPhone
+    }
+    if str_len(preferredDate) > 0 {
+      req_body.preferred_date = preferredDate
+    }
+    if str_len(notes) > 0 {
+      req_body.notes = notes
+    }
+
+    fetch("/api/customer/as-request", {
+      method: "POST",
+      body: req_body
+    })
+    .then(res => {
+      if res.ok {
+        submitDone = true
+        symptom = ""
+        contactPhone = ""
+        preferredDate = ""
+        notes = ""
+      } else {
+        error = "AS 요청 실패"
+      }
+    })
+    .catch(e => {
+      error = "네트워크 오류: " + str(e)
+    })
+    .finally(() => {
+      loading = false
+    })
+  }
+
+  // ===== HTML 렌더링 =====
+
+  <div class="container" style="padding: 20px; max-width: 1000px; margin: 0 auto; font-family: Arial, sans-serif;">
+
+    <!-- 헤더 -->
+    <h1 style="text-align: center; color: #333;">빅워시 고객 포털</h1>
+    <p style="text-align: center; color: #666;">장비 점검 이력 조회</p>
+
+    <!-- 에러 메시지 -->
+    <div v-if="error != ''" style="padding: 10px; margin: 10px 0; background-color: #ffebee; border: 1px solid #ef5350; border-radius: 4px; color: #c62828;">
+      {{ error }}
+    </div>
+
+    <!-- [메인 화면] 전화번호 or QR 선택 -->
+    <div v-if="view == 'main'" style="text-align: center;">
+      <div style="margin: 30px 0;">
+        <h3>방법 1: 전화번호로 조회</h3>
+        <input
+          v-model="phone"
+          type="text"
+          placeholder="010-1234-5678"
+          style="padding: 10px; width: 200px; border: 1px solid #ccc; border-radius: 4px;"
+        />
+        <button
+          @click="lookupByPhone"
+          :disabled="loading"
+          style="padding: 10px 20px; margin-left: 10px; background-color: #2196F3; color: white; border: none; border-radius: 4px; cursor: pointer;"
+        >
+          조회
+        </button>
+      </div>
+
+      <div style="margin: 30px 0;">
+        <h3>방법 2: QR 코드 토큰 입력</h3>
+        <input
+          v-model="qrToken"
+          type="text"
+          placeholder="QR 코드에 적힌 번호"
+          style="padding: 10px; width: 300px; border: 1px solid #ccc; border-radius: 4px;"
+        />
+        <button
+          @click="lookupByQrToken"
+          :disabled="loading"
+          style="padding: 10px 20px; margin-left: 10px; background-color: #FF9800; color: white; border: none; border-radius: 4px; cursor: pointer;"
+        >
+          조회
+        </button>
+      </div>
+
+      <div v-if="loading" style="color: #666;">
+        <p>조회 중...</p>
+      </div>
+    </div>
+
+    <!-- [목록 화면] 고객의 장비 목록 -->
+    <div v-if="view == 'list'">
+      <div style="margin-bottom: 20px;">
+        <button
+          @click="goBack"
+          style="padding: 8px 16px; background-color: #999; color: white; border: none; border-radius: 4px; cursor: pointer;"
+        >
+          ← 돌아가기
+        </button>
+      </div>
+
+      <h2>{{ customerName }} 님의 장비</h2>
+
+      <div v-if="hasEquipment">
+        <div v-for="eq in equipment" :key="eq.id" style="padding: 15px; margin: 10px 0; border: 1px solid #ddd; border-radius: 4px; cursor: pointer; background-color: #f9f9f9;" @click="selectedEq = eq; view = 'detail'">
+          <h4 style="margin: 0; color: #2196F3;">{{ eq.name }}</h4>
+          <p style="margin: 5px 0; color: #666;">
+            <strong>모델:</strong> {{ eq.model }} | <strong>시리얼:</strong> {{ eq.serial_no }}
+          </p>
+          <p style="margin: 5px 0; color: #666;">
+            <strong>상태:</strong> {{ eq.status }} | <strong>다음점검:</strong> {{ eq.next_check }}
+          </p>
+          <p style="margin: 5px 0; font-size: 12px; color: #999;">클릭해서 이력 보기</p>
+        </div>
+      </div>
+
+      <div v-if="!hasEquipment" style="padding: 20px; text-align: center; color: #999;">
+        등록된 장비가 없습니다.
+      </div>
+    </div>
+
+    <!-- [상세 화면] 장비 정보 + AS 이력 -->
+    <div v-if="view == 'detail' && selectedEq">
+      <div style="margin-bottom: 20px;">
+        <button
+          @click="view = 'list'"
+          style="padding: 8px 16px; background-color: #999; color: white; border: none; border-radius: 4px; cursor: pointer; margin-right: 10px;"
+        >
+          ← 목록으로
+        </button>
+        <button
+          @click="goBack"
+          style="padding: 8px 16px; background-color: #666; color: white; border: none; border-radius: 4px; cursor: pointer;"
+        >
+          처음으로
+        </button>
+      </div>
+
+      <h2>{{ selectedEq.name }}</h2>
+      <div style="padding: 15px; background-color: #f0f0f0; border-radius: 4px; margin-bottom: 20px;">
+        <p><strong>모델:</strong> {{ selectedEq.model }}</p>
+        <p><strong>시리얼:</strong> {{ selectedEq.serial_no }}</p>
+        <p><strong>상태:</strong> {{ selectedEq.status }}</p>
+        <p><strong>다음점검일:</strong> {{ selectedEq.next_check }}</p>
+      </div>
+
+      <div style="margin-bottom: 20px;">
+        <button
+          @click="view = 'request'"
+          style="padding: 10px 20px; background-color: #4CAF50; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 16px;"
+        >
+          + AS 요청하기
+        </button>
+      </div>
+
+      <h3>점검 이력</h3>
+      <div style="overflow-x: auto;">
+        <table style="width: 100%; border-collapse: collapse;">
+          <thead style="background-color: #f0f0f0;">
+            <tr>
+              <th style="border: 1px solid #ddd; padding: 10px; text-align: left;">날짜</th>
+              <th style="border: 1px solid #ddd; padding: 10px; text-align: left;">작업내용</th>
+              <th style="border: 1px solid #ddd; padding: 10px; text-align: left;">결과</th>
+              <th style="border: 1px solid #ddd; padding: 10px; text-align: left;">담당자</th>
+              <th style="border: 1px solid #ddd; padding: 10px; text-align: left;">비용</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!history || length(history) == 0">
+              <td colspan="5" style="padding: 20px; text-align: center; color: #999;">이력이 없습니다</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- [AS 요청 화면] -->
+    <div v-if="view == 'request' && selectedEq">
+      <div style="margin-bottom: 20px;">
+        <button
+          @click="view = 'detail'"
+          style="padding: 8px 16px; background-color: #999; color: white; border: none; border-radius: 4px; cursor: pointer;"
+        >
+          ← 돌아가기
+        </button>
+      </div>
+
+      <h2>{{ selectedEq.name }} - AS 요청</h2>
+
+      <div v-if="submitDone" style="padding: 15px; background-color: #c8e6c9; border: 1px solid #4CAF50; border-radius: 4px; margin-bottom: 20px; color: #2e7d32;">
+        <strong>✓ AS 요청이 접수되었습니다!</strong>
+        <p>빅워시 팀이 곧 연락드리겠습니다.</p>
+      </div>
+
+      <form style="max-width: 500px;">
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">증상 <span style="color: red;">*</span></label>
+          <textarea
+            v-model="symptom"
+            placeholder="예: 세탁 중 소음 발생"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; font-family: Arial; resize: vertical; min-height: 80px;"
+          ></textarea>
+        </div>
+
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">연락처 (선택)</label>
+          <input
+            v-model="contactPhone"
+            type="text"
+            placeholder="010-0000-0000"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;"
+          />
+        </div>
+
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">희망 방문날짜 (선택)</label>
+          <input
+            v-model="preferredDate"
+            type="date"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;"
+          />
+        </div>
+
+        <div style="margin-bottom: 15px;">
+          <label style="display: block; margin-bottom: 5px; font-weight: bold;">추가사항 (선택)</label>
+          <textarea
+            v-model="notes"
+            placeholder="예: 저녁 이후 방문 가능"
+            style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; font-family: Arial; resize: vertical; min-height: 60px;"
+          ></textarea>
+        </div>
+
+        <button
+          @click="submitAsRequest"
+          :disabled="!canSubmitRequest || loading"
+          type="button"
+          style="width: 100%; padding: 12px; background-color: #4CAF50; color: white; border: none; border-radius: 4px; font-size: 16px; font-weight: bold; cursor: pointer;"
+        >
+          {{ loading ? "처리 중..." : "AS 요청 제출" }}
+        </button>
+      </form>
+    </div>
+  </div>
+}
