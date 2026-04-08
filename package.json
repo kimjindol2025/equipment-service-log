@@ -1,0 +1,13 @@
+{
+  "name": "equipment-service-log",
+  "version": "1.0.0",
+  "description": "FreeLang 기반 장비 AS 이력 카드 시스템",
+  "main": "index.js",
+  "scripts": {
+    "dev": "node server.js",
+    "test": "node tests/run.js"
+  },
+  "keywords": ["equipment", "service", "qr", "bigwash"],
+  "author": "Claude Code",
+  "license": "MIT"
+}
